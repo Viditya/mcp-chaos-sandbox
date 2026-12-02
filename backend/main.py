@@ -12,8 +12,10 @@ import os
 from pathlib import Path
 from typing import AsyncGenerator, Dict, Any, List
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, StreamingResponse
+
 import httpx
 
 # Load environment configuration from root .env if present
@@ -136,6 +138,15 @@ app.include_router(memory_router)
 app.include_router(private_chat_router)
 
 
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    # Never echo submitted payloads in validation responses; chat exports may contain private data.
+    safe_errors = []
+    for error in exc.errors():
+        safe_error = dict(error)
+        safe_error.pop("input", None)
+        safe_errors.append(safe_error)
+    return JSONResponse(status_code=422, content={"detail": safe_errors})
 def _memory_db() -> SQLiteMemory:
     store = getattr(app.state, "memory_sqlite", None)
     if store is None:

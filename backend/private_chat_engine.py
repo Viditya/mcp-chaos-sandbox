@@ -11,6 +11,8 @@ import re
 import unicodedata
 from typing import Any, Iterable
 
+MAX_INPUT_CHARS = 5_000_000
+
 _MESSAGE_RE = re.compile(
     r"^\[?(?P<date>\d{1,2}[/-]\d{1,2}[/-]\d{2,4}),\s*"
     r"(?P<time>\d{1,2}:\d{2}\s*(?:am|pm)?)\]?\s*-\s*"
@@ -157,8 +159,8 @@ def analyze_export(text: str, *, top_terms: int = 30) -> dict[str, Any]:
         raise TypeError("text must be a string")
     if not text.strip():
         raise ValueError("text must be a non-empty string")
-    if len(text) > 250_000:
-        raise ValueError("text exceeds the 250000 character limit")
+    if len(text) > MAX_INPUT_CHARS:
+        raise ValueError(f"text exceeds the {MAX_INPUT_CHARS} character limit")
     if not 1 <= top_terms <= 100:
         raise ValueError("top_terms must be between 1 and 100")
 

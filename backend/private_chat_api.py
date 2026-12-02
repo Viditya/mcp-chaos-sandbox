@@ -5,13 +5,13 @@ from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 try:
     from .auth import require_bearer_token
-    from .private_chat_engine import analyze_export, redact_text
+    from .private_chat_engine import MAX_INPUT_CHARS, analyze_export, redact_text
 except ImportError:
     from auth import require_bearer_token
-    from private_chat_engine import analyze_export, redact_text
+    from private_chat_engine import MAX_INPUT_CHARS, analyze_export, redact_text
 router = APIRouter(prefix="/api/v1/private-chat", tags=["private-chat"])
 class ChatAnalysisRequest(BaseModel):
-    text: str = Field(min_length=1, max_length=250_000)
+    text: str = Field(min_length=1, max_length=MAX_INPUT_CHARS)
     redact: bool = True
     top_terms: int = Field(default=30, ge=1, le=100)
 @router.post("/analyze", dependencies=[Depends(require_bearer_token)])

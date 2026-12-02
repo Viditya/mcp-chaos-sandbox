@@ -118,7 +118,7 @@ def test_sensitive_terms_are_visible_text_labels_only():
 
 def test_analysis_rejects_oversized_input_deterministically():
     with pytest.raises(ValueError):
-        analyze_export('x' * 250001)
+        analyze_export('x' * 5_000_001)
 
 
 def test_sensitive_markers_are_classified_without_crashing_or_inference():
@@ -160,7 +160,7 @@ def test_sensitive_terms_are_visible_text_labels_only():
 
 def test_analysis_rejects_oversized_input_deterministically():
     with pytest.raises(ValueError):
-        analyze_export('x' * 250001)
+        analyze_export('x' * 5_000_001)
 
 
 def test_bracketed_exports_and_hyphen_dates_are_supported():
