@@ -13,9 +13,9 @@ from typing import Any
 from fastmcp import FastMCP
 
 try:
-    from .memory_os import IdempotencyConflict, QdrantGraphMemory, RevisionConflict, SQLiteMemory
+    from .memory_os import IdempotencyConflict, MemoryCoordinator, QdrantGraphMemory, RevisionConflict, SQLiteMemory
 except ImportError:  # Supports launching/testing with backend/ directly on sys.path.
-    from memory_os import IdempotencyConflict, QdrantGraphMemory, RevisionConflict, SQLiteMemory
+    from memory_os import IdempotencyConflict, MemoryCoordinator, QdrantGraphMemory, RevisionConflict, SQLiteMemory
 
 
 def _database_path() -> str:
@@ -33,6 +33,7 @@ if os.getenv("QDRANT_URL"):
         vector_size=int(os.getenv("QDRANT_VECTOR_SIZE", "1536")),
     )
     graph.ensure_collection()
+memory_os = MemoryCoordinator(memory, graph)
 
 mcp = FastMCP("KALKI Memory OS")
 
@@ -53,6 +54,22 @@ def read_pinned_memory(key: str) -> dict[str, Any] | None:
     """Read a Tier 1 pinned memory record by key."""
     item = memory.get_pinned(key)
     return None if item is None else item.__dict__
+
+
+@mcp.tool()
+def recall_memory(
+    scope: str,
+    query_vector: list[float] | None = None,
+    limit: int = 5,
+    pinned_limit: int = 100,
+) -> dict[str, Any]:
+    """Assemble relevant pinned, rolling-summary, and graph context for an agent turn."""
+    return memory_os.recall(
+        scope=scope,
+        query_vector=query_vector,
+        limit=limit,
+        pinned_limit=pinned_limit,
+    )
 
 
 @mcp.tool()

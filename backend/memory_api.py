@@ -11,10 +11,10 @@ from pydantic import BaseModel, Field
 
 try:
     from .auth import require_bearer_token
-    from .memory_os import IdempotencyConflict, RevisionConflict, SQLiteMemory
+    from .memory_os import GraphMemoryUnavailable, IdempotencyConflict, MemoryCoordinator, RevisionConflict, SQLiteMemory
 except ImportError:
     from auth import require_bearer_token
-    from memory_os import IdempotencyConflict, RevisionConflict, SQLiteMemory
+    from memory_os import GraphMemoryUnavailable, IdempotencyConflict, MemoryCoordinator, RevisionConflict, SQLiteMemory
 
 router = APIRouter(prefix="/api/v1/memory", tags=["memory-os"])
 
@@ -42,6 +42,13 @@ class GraphMemoryWrite(BaseModel):
 class GraphMemorySearch(BaseModel):
     vector: list[float] = Field(min_length=1, max_length=8192)
     limit: int = Field(default=5, ge=1, le=50)
+
+
+class MemoryRecallRequest(BaseModel):
+    scope: str = Field(min_length=1, max_length=128)
+    query_vector: list[float] | None = Field(default=None, min_length=1, max_length=8192)
+    limit: int = Field(default=5, ge=1, le=50)
+    pinned_limit: int = Field(default=100, ge=1, le=500)
 
 
 def _memory(request: Request) -> SQLiteMemory:
@@ -117,6 +124,25 @@ def get_summary(scope: str, memory: SQLiteMemory = Depends(_memory)) -> dict[str
     if item is None:
         raise HTTPException(status_code=404, detail="Rolling summary not found.")
     return item.__dict__
+
+
+@router.post("/recall", dependencies=[Depends(require_bearer_token)])
+def recall_memory(payload: MemoryRecallRequest, request: Request) -> dict[str, Any]:
+    manager = MemoryCoordinator(
+        _memory(request),
+        getattr(request.app.state, "memory_graph", None),
+    )
+    try:
+        return manager.recall(
+            scope=payload.scope,
+            query_vector=payload.query_vector,
+            limit=payload.limit,
+            pinned_limit=payload.pinned_limit,
+        )
+    except GraphMemoryUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.put("/graph", status_code=202, dependencies=[Depends(require_bearer_token)])
