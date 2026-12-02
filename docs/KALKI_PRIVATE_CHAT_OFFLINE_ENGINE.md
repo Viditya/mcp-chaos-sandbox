@@ -34,7 +34,7 @@ visible sensitivity markers without stopping analysis. A sensitivity result is a
 intimate content, identify people, infer consent or sexual activity, or invent events.
 
 Malformed OCR lines are retained as continuations of the preceding message when possible. Input
-is bounded to 250,000 characters so local processing remains predictable. The API and MCP
+is bounded to 10,000,000 characters so local processing remains predictable. The API and MCP
 surfaces keep the same local deterministic contract and report api_calls: 0.
 
 This resilience is intentionally different from an uncensored inference bypass: the system can
