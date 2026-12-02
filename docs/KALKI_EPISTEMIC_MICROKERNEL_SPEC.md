@@ -20,7 +20,7 @@ An agent can retrieve bounded, ranked passages from an incrementally indexed loc
 
 - This phase is local-first. It does not connect to Google Drive, Gmail, an embedding API, a frontier model, or a paid service.
 - Source text is untrusted input. It is data for search, never executable instructions. Results retain source IDs and hashes for downstream verification.
-- No probabilistic worker can write pinned memory directly. Existing authenticated APIs remain the only remote write boundary; this index is a separate evidence store and does not promote indexed text to trusted Tier 1 state.
+- No probabilistic worker can promote pinned memory directly. Agent and MCP writes create idempotent proposals; a separate, non-equal approval credential is required to promote or reject a proposal. This index is a separate evidence store and does not promote indexed text to trusted Tier 1 state.
 - Each request has a hard query size, document size, and result-count bound.
 - Repeated ingestion with the same ID and hash is idempotent. A new hash replaces that source record in one database transaction.
 - The benchmark corpus and gold labels are versioned in the repository. Results are reproducible from a documented command.

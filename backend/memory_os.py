@@ -74,6 +74,22 @@ class SQLiteMemory:
                     revision INTEGER NOT NULL,
                     updated_at REAL NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS pinned_proposals (
+                    proposal_id TEXT PRIMARY KEY,
+                    memory_key TEXT NOT NULL,
+                    value TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    proposed_at REAL NOT NULL,
+                    resolved_at REAL,
+                    approver TEXT
+                );
+                CREATE TABLE IF NOT EXISTS pinned_audit (
+                    audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    memory_key TEXT NOT NULL,
+                    action TEXT NOT NULL,
+                    actor TEXT NOT NULL,
+                    occurred_at REAL NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS idempotency_records (
                     operation TEXT NOT NULL,
                     idempotency_key TEXT NOT NULL,
@@ -104,7 +120,7 @@ class SQLiteMemory:
             )
         return PinnedMemory(key=key, value=value, updated_at=now)
 
-    def pin_idempotent(self, *, idempotency_key: str, key: str, value: str) -> tuple[PinnedMemory, bool]:
+    def pin_idempotent(self, *, idempotency_key: str, key: str, value: str, approver: str) -> tuple[PinnedMemory, bool]:
         now = time.time()
         response = {"key": key, "value": value, "updated_at": now}
         body_hash = hashlib.sha256(json.dumps({"key": key, "value": value}, sort_keys=True).encode()).hexdigest()
@@ -123,7 +139,56 @@ class SQLiteMemory:
                 "VALUES(?,?,?,?,?,?)",
                 ("pin", idempotency_key, body_hash, json.dumps(response), "completed", now),
             )
+            db.execute("INSERT INTO pinned_audit(memory_key,action,actor,occurred_at) VALUES(?,?,?,?)", (key, "direct_write", approver, now))
         return PinnedMemory(**response), False
+
+    def propose_pin_idempotent(self, *, idempotency_key: str, key: str, value: str) -> tuple[dict[str, Any], bool]:
+        now = time.time()
+        proposal_id = uuid.uuid4().hex
+        request_hash = hashlib.sha256(json.dumps({"key": key, "value": value}, sort_keys=True).encode()).hexdigest()
+        response = {"proposal_id": proposal_id, "key": key, "value": value, "status": "pending", "proposed_at": now}
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            replay = self._lookup_idempotency(db, "pin_proposal", idempotency_key, request_hash)
+            if replay is not None:
+                return replay, True
+            db.execute(
+                "INSERT INTO pinned_proposals(proposal_id,memory_key,value,status,proposed_at) VALUES(?,?,?,'pending',?)",
+                (proposal_id, key, value, now),
+            )
+            db.execute(
+                "INSERT INTO idempotency_records(operation,idempotency_key,request_hash,response_json,status,created_at) VALUES(?,?,?,?,?,?)",
+                ("pin_proposal", idempotency_key, request_hash, json.dumps(response), "completed", now),
+            )
+        return response, False
+
+    def resolve_pin_proposal(self, proposal_id: str, *, approver: str, approve: bool) -> dict[str, Any] | None:
+        now = time.time()
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM pinned_proposals WHERE proposal_id=?", (proposal_id,)).fetchone()
+            if row is None:
+                return None
+            target = "approved" if approve else "rejected"
+            if row["status"] == target:
+                current = db.execute("SELECT memory_key,value,updated_at FROM pinned_memory WHERE memory_key=?", (row["memory_key"],)).fetchone()
+                return {"proposal_id": proposal_id, "status": target, "key": row["memory_key"], "value": row["value"], "updated_at": row["resolved_at"] if approve else None, "approver": row["approver"], "replayed": True}
+            if row["status"] != "pending":
+                raise ValueError(f"Proposal is already {row['status']}.")
+            updated_at = None
+            if approve:
+                db.execute("INSERT INTO pinned_memory(memory_key,value,updated_at) VALUES(?,?,?) ON CONFLICT(memory_key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at", (row["memory_key"], row["value"], now))
+                db.execute("INSERT INTO pinned_audit(memory_key,action,actor,occurred_at) VALUES(?,?,?,?)", (row["memory_key"], "proposal_approved", approver, now))
+                updated_at = now
+            db.execute("UPDATE pinned_proposals SET status=?,resolved_at=?,approver=? WHERE proposal_id=? AND status='pending'", (target, now, approver, proposal_id))
+            return {"proposal_id": proposal_id, "status": target, "key": row["memory_key"], "value": row["value"], "updated_at": updated_at, "approver": approver, "replayed": False}
+
+    def list_pin_proposals(self, status: str = "pending", limit: int = 100) -> list[dict[str, Any]]:
+        if status not in {"pending", "approved", "rejected"} or not 1 <= limit <= 500:
+            raise ValueError("status must be pending/approved/rejected and limit must be 1–500.")
+        with self._connect() as db:
+            rows = db.execute("SELECT proposal_id,memory_key,value,status,proposed_at,resolved_at,approver FROM pinned_proposals WHERE status=? ORDER BY proposed_at LIMIT ?", (status, limit)).fetchall()
+        return [dict(row) for row in rows]
 
     def get_pinned(self, key: str) -> PinnedMemory | None:
         with self._connect() as db:

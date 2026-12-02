@@ -13,6 +13,7 @@ from memory_os import MemoryCoordinator, QdrantGraphMemory, SQLiteMemory
 
 
 AUTH = {"Authorization": "Bearer integration-test-token-only-1234567890"}
+APPROVAL = {"X-KALKI-Approval-Token": "integration-approval-token-only-1234567890", "X-KALKI-Approver": "test-operator"}
 
 
 @pytest.fixture
@@ -25,20 +26,26 @@ def client(tmp_path, monkeypatch):
 
 
 def test_pinned_and_rolling_tiers_persist_and_enforce_idempotency(client) -> None:
+    unapproved = client.put(
+        "/api/v1/memory/pinned",
+        json={"key": "user.preference", "value": "unauthorized write"},
+        headers={**AUTH, "Idempotency-Key": "pin-no-approval-01"},
+    )
+    assert unapproved.status_code == 403
     first = client.put(
         "/api/v1/memory/pinned",
         json={"key": "user.preference", "value": "concise updates"},
-        headers={**AUTH, "Idempotency-Key": "pin-request-0001"},
+        headers={**AUTH, **APPROVAL, "Idempotency-Key": "pin-request-0001"},
     )
     replay = client.put(
         "/api/v1/memory/pinned",
         json={"key": "user.preference", "value": "concise updates"},
-        headers={**AUTH, "Idempotency-Key": "pin-request-0001"},
+        headers={**AUTH, **APPROVAL, "Idempotency-Key": "pin-request-0001"},
     )
     collision = client.put(
         "/api/v1/memory/pinned",
         json={"key": "user.preference", "value": "different value"},
-        headers={**AUTH, "Idempotency-Key": "pin-request-0001"},
+        headers={**AUTH, **APPROVAL, "Idempotency-Key": "pin-request-0001"},
     )
 
     assert first.status_code == 200
@@ -117,7 +124,7 @@ def test_recall_assembles_all_three_memory_tiers(client) -> None:
     pinned = client.put(
         "/api/v1/memory/pinned",
         json={"key": "project.name", "value": "KALKI"},
-        headers={**AUTH, "Idempotency-Key": "recall-pin-request-001"},
+        headers={**AUTH, **APPROVAL, "Idempotency-Key": "recall-pin-request-001"},
     )
     summary = client.put(
         "/api/v1/memory/summary",
@@ -167,7 +174,7 @@ def test_mcp_server_registers_memory_tools() -> None:
     registered = asyncio.run(mcp.list_tools())
     names = {tool.name for tool in registered}
     assert names == {
-        "pin_memory",
+        "propose_pinned_memory",
         "read_pinned_memory",
         "recall_memory",
         "update_rolling_summary",
@@ -183,7 +190,10 @@ def test_mcp_recall_tool_assembles_pinned_and_rolling_tiers(tmp_path, monkeypatc
     store = SQLiteMemory(tmp_path / "mcp-memory.db")
     monkeypatch.setattr(memory_mcp, "memory", store)
     monkeypatch.setattr(memory_mcp, "memory_os", MemoryCoordinator(store))
-    memory_mcp.pin_memory("project.name", "KALKI", "mcp-pin-request-0001")
+    proposal = memory_mcp.propose_pinned_memory("project.name", "KALKI", "mcp-pin-request-0001")
+    assert store.get_pinned("project.name") is None
+    assert proposal["status"] == "pending"
+    store.resolve_pin_proposal(proposal["proposal_id"], approver="test-operator", approve=True)
     memory_mcp.update_rolling_summary(
         "project-kalki", "A governed Super-Agent OS.", "mcp-summary-request-01"
     )
@@ -238,3 +248,33 @@ def test_document_index_http_contract_and_auth(client) -> None:
     assert found.json()[0]["document_id"] == "doc-1"
     assert found.json()[0]["content_hash"] == indexed.json()["content_hash"]
     assert found.json()[0]["source_uri"] == payload["source_uri"]
+
+
+def test_pinned_proposal_requires_separate_approval_and_is_audited(client) -> None:
+    proposed = client.post(
+        "/api/v1/memory/pinned/proposals",
+        json={"key": "user.preference", "value": "use concise summaries"},
+        headers={**AUTH, "Idempotency-Key": "proposal-request-01"},
+    )
+    assert proposed.status_code == 202
+    proposal = proposed.json()
+    assert proposal["status"] == "pending"
+    assert client.get("/api/v1/memory/pinned/proposals", headers=AUTH).json()[0]["proposal_id"] == proposal["proposal_id"]
+    assert client.get("/api/v1/memory/pinned/user.preference", headers=AUTH).status_code == 404
+    denied = client.post(f"/api/v1/memory/pinned/proposals/{proposal['proposal_id']}/approve", headers=AUTH)
+    approved = client.post(f"/api/v1/memory/pinned/proposals/{proposal['proposal_id']}/approve", headers={**AUTH, **APPROVAL})
+    replay = client.post(f"/api/v1/memory/pinned/proposals/{proposal['proposal_id']}/approve", headers={**AUTH, **APPROVAL})
+    assert denied.status_code == 403
+    assert approved.status_code == 200 and approved.json()["status"] == "approved"
+    assert replay.status_code == 200 and replay.json()["replayed"] is True
+    assert client.get("/api/v1/memory/pinned/user.preference", headers=AUTH).json()["value"] == "use concise summaries"
+
+
+def test_pinned_direct_write_fails_closed_without_distinct_approval_credential(client, monkeypatch) -> None:
+    monkeypatch.setenv("KALKI_MEMORY_APPROVAL_TOKEN", AUTH["Authorization"].removeprefix("Bearer "))
+    response = client.put(
+        "/api/v1/memory/pinned",
+        json={"key": "security", "value": "same token is not a second factor"},
+        headers={**AUTH, **APPROVAL, "Idempotency-Key": "pin-same-token-001"},
+    )
+    assert response.status_code == 503

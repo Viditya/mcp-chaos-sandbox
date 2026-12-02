@@ -60,14 +60,14 @@ def delete_document(document_id: str) -> dict[str, Any]:
 
 
 @mcp.tool()
-def pin_memory(key: str, value: str, idempotency_key: str) -> dict[str, Any]:
-    """Create or update durable Tier 1 pinned state. Replays are safe by key."""
+def propose_pinned_memory(key: str, value: str, idempotency_key: str) -> dict[str, Any]:
+    """Propose Tier 1 state; a separately authenticated operator must approve it."""
     if not key or len(key) > 128 or not value or len(value) > 20_000:
         raise ValueError("key must be 1–128 chars and value must be 1–20000 chars.")
     if not 8 <= len(idempotency_key) <= 128:
         raise ValueError("idempotency_key must be 8–128 characters.")
-    item, replayed = memory.pin_idempotent(idempotency_key=idempotency_key, key=key, value=value)
-    return {**item.__dict__, "replayed": replayed}
+    proposal, replayed = memory.propose_pin_idempotent(idempotency_key=idempotency_key, key=key, value=value)
+    return {**proposal, "replayed": replayed}
 
 
 @mcp.tool()

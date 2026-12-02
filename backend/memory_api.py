@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import hmac
 from pathlib import Path
 from typing import Any
 
@@ -111,15 +112,75 @@ def _idempotency_key(value: str | None = Header(default=None, alias="Idempotency
     return value
 
 
-@router.put("/pinned", status_code=200, dependencies=[Depends(require_bearer_token)])
-def write_pinned(
+def _require_memory_approver(
+    approval_token: str | None = Header(default=None, alias="X-KALKI-Approval-Token"),
+    approver: str | None = Header(default=None, alias="X-KALKI-Approver"),
+) -> str:
+    expected = os.getenv("KALKI_MEMORY_APPROVAL_TOKEN")
+    bearer_token = os.getenv("SANDBOX_BEARER_TOKEN", "")
+    if (
+        not expected
+        or len(expected) < 32
+        or expected == "replace-with-a-separate-random-approval-token"
+        or hmac.compare_digest(expected, bearer_token)
+    ):
+        raise HTTPException(status_code=503, detail="KALKI_MEMORY_APPROVAL_TOKEN is not configured.")
+    if not approval_token or not hmac.compare_digest(approval_token, expected):
+        raise HTTPException(status_code=403, detail="A valid Tier 1 approval credential is required.")
+    if not approver or not 1 <= len(approver) <= 128:
+        raise HTTPException(status_code=400, detail="X-KALKI-Approver must identify the approving operator.")
+    return approver
+
+
+@router.post("/pinned/proposals", status_code=202, dependencies=[Depends(require_bearer_token)])
+def propose_pinned(
     payload: PinnedWrite,
     memory: SQLiteMemory = Depends(_memory),
     idempotency_key: str = Depends(_idempotency_key),
 ) -> dict[str, Any]:
     try:
-        item, replayed = memory.pin_idempotent(
+        proposal, replayed = memory.propose_pin_idempotent(
             idempotency_key=idempotency_key, key=payload.key, value=payload.value
+        )
+    except IdempotencyConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {**proposal, "replayed": replayed}
+
+
+@router.post("/pinned/proposals/{proposal_id}/approve", dependencies=[Depends(require_bearer_token)])
+def approve_pinned(proposal_id: str, memory: SQLiteMemory = Depends(_memory), approver: str = Depends(_require_memory_approver)) -> dict[str, Any]:
+    result = memory.resolve_pin_proposal(proposal_id, approver=approver, approve=True)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Pinned-memory proposal not found.")
+    return result
+
+
+@router.get("/pinned/proposals", dependencies=[Depends(require_bearer_token)])
+def list_pinned_proposals(status: str = "pending", limit: int = 100, memory: SQLiteMemory = Depends(_memory)) -> list[dict[str, Any]]:
+    try:
+        return memory.list_pin_proposals(status, limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/pinned/proposals/{proposal_id}/reject", dependencies=[Depends(require_bearer_token)])
+def reject_pinned(proposal_id: str, memory: SQLiteMemory = Depends(_memory), approver: str = Depends(_require_memory_approver)) -> dict[str, Any]:
+    result = memory.resolve_pin_proposal(proposal_id, approver=approver, approve=False)
+    if result is None:
+        raise HTTPException(status_code=404, detail="Pinned-memory proposal not found.")
+    return result
+
+
+@router.put("/pinned", status_code=200, dependencies=[Depends(require_bearer_token)])
+def write_pinned(
+    payload: PinnedWrite,
+    memory: SQLiteMemory = Depends(_memory),
+    idempotency_key: str = Depends(_idempotency_key),
+    _approver: str = Depends(_require_memory_approver),
+) -> dict[str, Any]:
+    try:
+        item, replayed = memory.pin_idempotent(
+            idempotency_key=idempotency_key, key=payload.key, value=payload.value, approver=_approver
         )
     except IdempotencyConflict as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
