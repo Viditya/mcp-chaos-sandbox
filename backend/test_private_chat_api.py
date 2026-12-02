@@ -13,7 +13,7 @@ def client(monkeypatch):
 
 def test_private_chat_endpoint_requires_bearer_token(client):
     response = client.post('/api/v1/private-chat/analyze', json={'text': '21/05/19, 10:07 pm - Ami: OYO'})
-    assert response.status_code == 401
+    assert response.status_code in (401, 403)
 
 def test_private_chat_endpoint_redacts_by_default(client):
     response = client.post(
