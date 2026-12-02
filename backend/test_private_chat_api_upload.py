@@ -62,3 +62,24 @@ def test_private_chat_upload_rejects_invalid_top_terms(client):
         files={"file": ("chat.txt", b"21/05/19, 10:07 pm - Ami: OYO", "text/plain")},
     )
     assert response.status_code == 422
+
+
+def test_private_chat_upload_hides_extracted_text_by_default(client):
+    response = client.post(
+        "/api/v1/private-chat/upload",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        files={"file": ("chat.txt", b"21/05/19, 10:07 pm - Ami: OYO", "text/plain")},
+    )
+    assert response.status_code == 200
+    assert "extracted_text" not in response.json()
+
+
+def test_private_chat_upload_can_explicitly_return_processed_text(client):
+    response = client.post(
+        "/api/v1/private-chat/upload?include_text=true&redact=false",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        files={"file": ("chat.txt", b"21/05/19, 10:07 pm - Ami: OYO", "text/plain")},
+    )
+    assert response.status_code == 200
+    assert response.json()["extracted_text"] == "21/05/19, 10:07 pm - Ami: OYO"
+    assert response.json()["file"]["text_source"] == "embedded_text"
