@@ -12,9 +12,11 @@ from pydantic import BaseModel, Field
 try:
     from .auth import require_bearer_token
     from .memory_os import GraphMemoryUnavailable, IdempotencyConflict, MemoryCoordinator, RevisionConflict, SQLiteMemory
+    from .knowledge_index import LocalKnowledgeIndex
 except ImportError:
     from auth import require_bearer_token
     from memory_os import GraphMemoryUnavailable, IdempotencyConflict, MemoryCoordinator, RevisionConflict, SQLiteMemory
+    from knowledge_index import LocalKnowledgeIndex
 
 router = APIRouter(prefix="/api/v1/memory", tags=["memory-os"])
 
@@ -51,6 +53,17 @@ class MemoryRecallRequest(BaseModel):
     pinned_limit: int = Field(default=100, ge=1, le=500)
 
 
+class DocumentIndexWrite(BaseModel):
+    document_id: str = Field(min_length=1, max_length=256)
+    source_uri: str = Field(min_length=1, max_length=2048)
+    content: str = Field(min_length=1, max_length=100_000)
+
+
+class DocumentSearch(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    limit: int = Field(default=5, ge=1, le=20)
+
+
 def _memory(request: Request) -> SQLiteMemory:
     store = getattr(request.app.state, "memory_sqlite", None)
     if store is None:
@@ -60,6 +73,36 @@ def _memory(request: Request) -> SQLiteMemory:
         store = SQLiteMemory(database_path)
         request.app.state.memory_sqlite = store
     return store
+
+
+def _knowledge(request: Request) -> LocalKnowledgeIndex:
+    store = getattr(request.app.state, "knowledge_index", None)
+    if store is None:
+        database_path = os.getenv("KALKI_MEMORY_DB", str(Path(__file__).resolve().parent.parent / "data" / "kalki_memory.db"))
+        store = LocalKnowledgeIndex(database_path)
+        request.app.state.knowledge_index = store
+    return store
+
+
+@router.put("/documents", dependencies=[Depends(require_bearer_token)])
+def index_document(payload: DocumentIndexWrite, index: LocalKnowledgeIndex = Depends(_knowledge)) -> dict[str, Any]:
+    try:
+        return index.index(payload.document_id, payload.source_uri, payload.content)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.delete("/documents/{document_id}", dependencies=[Depends(require_bearer_token)])
+def delete_document(document_id: str, index: LocalKnowledgeIndex = Depends(_knowledge)) -> dict[str, Any]:
+    return {"document_id": document_id, "deleted": index.delete(document_id)}
+
+
+@router.post("/documents/search", dependencies=[Depends(require_bearer_token)])
+def search_documents(payload: DocumentSearch, index: LocalKnowledgeIndex = Depends(_knowledge)) -> list[dict[str, Any]]:
+    try:
+        return index.search(payload.query, payload.limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 def _idempotency_key(value: str | None = Header(default=None, alias="Idempotency-Key")) -> str:

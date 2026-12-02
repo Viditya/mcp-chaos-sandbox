@@ -173,6 +173,9 @@ def test_mcp_server_registers_memory_tools() -> None:
         "update_rolling_summary",
         "write_graph_memory",
         "search_graph_memory",
+        "index_document",
+        "search_documents",
+        "delete_document",
     }
 
 
@@ -221,3 +224,17 @@ def test_qdrant_graph_tier_upserts_and_searches_relationship_payloads() -> None:
     with pytest.raises(ValueError, match="dimension"):
         graph.search(vector=[1.0, 0.0])
     client.close()
+
+
+def test_document_index_http_contract_and_auth(client) -> None:
+    payload = {"document_id": "doc-1", "source_uri": "file://doc-1", "content": "SQLite FTS5 provenance test"}
+    assert client.put("/api/v1/memory/documents", json=payload).status_code == 403
+    indexed = client.put("/api/v1/memory/documents", json=payload, headers=AUTH)
+    replay = client.put("/api/v1/memory/documents", json=payload, headers=AUTH)
+    found = client.post("/api/v1/memory/documents/search", json={"query": "FTS5 provenance"}, headers=AUTH)
+    assert indexed.status_code == 200 and indexed.json()["changed"] is True
+    assert replay.json()["changed"] is False
+    assert found.status_code == 200
+    assert found.json()[0]["document_id"] == "doc-1"
+    assert found.json()[0]["content_hash"] == indexed.json()["content_hash"]
+    assert found.json()[0]["source_uri"] == payload["source_uri"]
