@@ -10,6 +10,7 @@ from html.parser import HTMLParser
 from io import BytesIO
 from pathlib import PurePosixPath
 import json
+import os
 import re
 import zipfile
 import zlib
