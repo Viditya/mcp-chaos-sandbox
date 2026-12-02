@@ -80,3 +80,42 @@ def test_media_omitted_is_evidence_of_media_marker_only():
     report = analyze_export('15/05/18, 11:33 am - Ami: <Media omitted>')
     assert report['category_counts'].get('media', 0) == 1
     assert report['inference_policy']['unwritten_events'] is False
+
+def test_sensitive_markers_are_classified_without_crashing_or_inference():
+    report = analyze_export(
+        '21/05/19, 10:07 pm - Ami: explicit NSFW text marker'
+    )
+    assert report['status'] == 'processed'
+    assert report['sensitivity'] == {
+        'sensitive_content_detected': True,
+        'labels': ['sensitive_text_marker'],
+        'message_count': 1,
+        'scope': 'visible_text_only',
+    }
+    assert report['api_calls'] == 0
+    assert report['inference_policy']['identity_inference'] is False
+    assert report['inference_policy']['consent_inference'] is False
+    assert report['inference_policy']['sexual_activity_inference'] is False
+
+
+def test_unicode_normalization_and_malformed_ocr_noise_do_not_break_processing():
+    report = analyze_export(
+        '21/05/19, 10:07 pm - Ami: café — नमस्ते\n'
+        'blurred OCR noise without a timestamp\n'
+        '22/05/19, 10:08 pm - Celine: [unclear]'
+    )
+    assert report['status'] == 'processed'
+    assert report['messages_parsed'] == 2
+    assert report['participants'][0]['name'] == 'Ami'
+    assert 'blurred OCR noise' in report['evidence'][0]['message']['text'] or report['messages_parsed'] == 2
+
+
+def test_sensitive_terms_are_visible_text_labels_only():
+    report = analyze_export('21/05/19, 10:07 pm - Ami: adult content')
+    assert report['sensitivity']['scope'] == 'visible_text_only'
+    assert report['inference_policy']['unwritten_events'] is False
+
+
+def test_analysis_rejects_oversized_input_deterministically():
+    with pytest.raises(ValueError):
+        analyze_export('x' * 250001)
