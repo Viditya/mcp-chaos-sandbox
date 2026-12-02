@@ -305,13 +305,16 @@ class QdrantGraphMemory:
             raise ValueError(f"Vector dimension {len(vector)} does not match configured size {self.vector_size}.")
         if not all(math.isfinite(value) for value in vector):
             raise ValueError("Vector values must all be finite numbers.")
+        graph_entities = set(entities)
+        for relation in relations:
+            graph_entities.update(value for name in ("source", "target") if (value := relation.get(name)))
         point = models.PointStruct(
             id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"kalki-memory:{memory_id}")),
             vector=list(vector),
             payload={
                 "text": text,
                 "memory_id": memory_id,
-                "entities": list(entities),
+                "entities": sorted(graph_entities),
                 "relations": list(relations),
                 "metadata": metadata or {},
                 "stored_at": time.time(),
@@ -324,8 +327,59 @@ class QdrantGraphMemory:
             raise ValueError(f"Vector dimension {len(vector)} does not match configured size {self.vector_size}.")
         if not all(math.isfinite(value) for value in vector):
             raise ValueError("Vector values must all be finite numbers.")
-        hits = self.client.search(collection_name=self.collection, query_vector=list(vector), limit=limit)
-        return [
-            {"id": (hit.payload or {}).get("memory_id", str(hit.id)), "score": hit.score, **(hit.payload or {})}
-            for hit in hits
-        ]
+        from qdrant_client.http import models
+
+        # Reserve some result slots for relation-linked memories so graph
+        # expansion can contribute even when the vector search is very close.
+        semantic_limit = max(1, limit // 2) if limit > 1 else 1
+        hits = self.client.search(
+            collection_name=self.collection, query_vector=list(vector), limit=semantic_limit
+        )
+        results: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        seed_entities: set[str] = set()
+        for hit in hits:
+            payload = hit.payload or {}
+            memory_id = str(payload.get("memory_id", hit.id))
+            seen.add(memory_id)
+            seed_entities.update(payload.get("entities", []))
+            results.append({"id": memory_id, **payload, "score": hit.score, "retrieval_path": "semantic"})
+
+        remaining = limit - len(results)
+        if remaining <= 0 or not seed_entities:
+            return results[:limit]
+
+        scroll_filter = models.Filter(
+            should=[
+                models.FieldCondition(key="entities", match=models.MatchValue(value=entity))
+                for entity in seed_entities
+            ]
+        )
+        neighbors, _ = self.client.scroll(
+            collection_name=self.collection,
+            scroll_filter=scroll_filter,
+            limit=max(remaining * 5, 10),
+            with_payload=True,
+            with_vectors=False,
+        )
+        for point in neighbors:
+            payload = point.payload or {}
+            memory_id = str(payload.get("memory_id", point.id))
+            if memory_id in seen:
+                continue
+            linked_entities = sorted(seed_entities.intersection(payload.get("entities", [])))
+            if not linked_entities:
+                continue
+            seen.add(memory_id)
+            results.append(
+                {
+                    "id": memory_id,
+                    **payload,
+                    "score": None,
+                    "retrieval_path": "entity_graph",
+                    "matched_entities": linked_entities,
+                }
+            )
+            if len(results) >= limit:
+                break
+        return results

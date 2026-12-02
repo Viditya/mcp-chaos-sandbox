@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from main import app
 
 client = TestClient(app)
-AUTH_HEADERS = {"Authorization": "Bearer sandbox-test-token-12345"}
+AUTH_HEADERS = {"Authorization": "Bearer integration-test-token-only-1234567890"}
 
 
 def test_health_check_endpoint() -> None:
@@ -37,6 +37,35 @@ def test_mcp_register_tool_auth_required() -> None:
     assert resp_authed.status_code == 200
     assert resp_authed.json()["registered"] is True
     assert resp_authed.json()["tool_name"] == "db_query"
+
+
+def test_mcp_register_tool_rejects_wrong_token() -> None:
+    contract = {
+        "tool_name": "db_query",
+        "description": "Executes read-only SQL queries against the database.",
+        "allowed_scopes": ["sandbox:read"],
+    }
+    response = client.post(
+        "/api/v1/mcp/register-tool",
+        json=contract,
+        headers={"Authorization": "Bearer another-long-but-wrong-token"},
+    )
+    assert response.status_code == 401
+
+
+def test_mcp_register_tool_fails_closed_without_configured_token(monkeypatch) -> None:
+    monkeypatch.delenv("SANDBOX_BEARER_TOKEN", raising=False)
+    contract = {
+        "tool_name": "db_query",
+        "description": "Executes read-only SQL queries against the database.",
+        "allowed_scopes": ["sandbox:read"],
+    }
+    response = client.post(
+        "/api/v1/mcp/register-tool",
+        json=contract,
+        headers=AUTH_HEADERS,
+    )
+    assert response.status_code == 503
 
 
 def test_aggregator_ground_truth_interception() -> None:

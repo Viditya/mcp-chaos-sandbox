@@ -11,7 +11,7 @@ from memory_mcp import mcp
 from memory_os import QdrantGraphMemory, SQLiteMemory
 
 
-AUTH = {"Authorization": "Bearer sandbox-test-token-12345"}
+AUTH = {"Authorization": "Bearer integration-test-token-only-1234567890"}
 
 
 @pytest.fixture
@@ -149,11 +149,21 @@ def test_qdrant_graph_tier_upserts_and_searches_relationship_payloads() -> None:
         relations=[{"source": "KALKI", "relation": "uses", "target": "Memory OS"}],
         metadata={"tier": 3},
     )
+    graph.upsert(
+        memory_id="mem-kalki-2",
+        text="The same KALKI entity links this note",
+        vector=[0.0, 1.0, 0.0],
+        relations=[{"source": "KALKI", "relation": "references", "target": "a second note"}],
+    )
 
     hits = graph.search(vector=[1.0, 0.0, 0.0], limit=1)
     assert hits[0]["id"] == "mem-kalki-1"
     assert hits[0]["entities"] == ["KALKI", "Memory OS"]
     assert hits[0]["relations"][0]["target"] == "Memory OS"
+    expanded = graph.search(vector=[1.0, 0.0, 0.0], limit=2)
+    assert expanded[1]["id"] == "mem-kalki-2"
+    assert expanded[1]["retrieval_path"] == "entity_graph"
+    assert expanded[1]["matched_entities"] == ["KALKI"]
     with pytest.raises(ValueError, match="dimension"):
         graph.search(vector=[1.0, 0.0])
     client.close()
