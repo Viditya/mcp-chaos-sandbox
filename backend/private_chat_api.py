@@ -1,7 +1,7 @@
 """Authenticated local API for deterministic private-chat evidence analysis."""
 from __future__ import annotations
 from typing import Any
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 try:
     from .auth import require_bearer_token
@@ -33,7 +33,10 @@ async def upload_private_chat(
     if not file.filename:
         raise ValueError("filename is required")
     data = await file.read()
-    ingested = ingest_file(file.filename, data)
+    try:
+        ingested = ingest_file(file.filename, data)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     source = redact_text(ingested["text"]) if redact else ingested["text"]
     result = analyze_export(source, top_terms=top_terms) if source.strip() else {
         "status": "processed",
