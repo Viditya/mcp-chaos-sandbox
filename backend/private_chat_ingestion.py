@@ -99,7 +99,7 @@ def _extract_epub(data: bytes) -> str:
             suffix = PurePosixPath(info.filename).suffix.casefold()
             if suffix in {".xhtml", ".html", ".htm"}:
                 parser = _HTMLText()
-                parser.feed(archive.read(info))
+                parser.feed(archive.read(info).decode('utf-8', errors='replace'))
                 parts.append(parser.text())
     return "\n".join(parts)
 
