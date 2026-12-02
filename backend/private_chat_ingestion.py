@@ -162,29 +162,33 @@ def ingest_file(filename: str, data: bytes) -> dict[str, Any]:
         raise TypeError("filename and data are required")
     if len(data) > MAX_INPUT_CHARS:
         raise ValueError("file exceeds the 10 MB limit")
+    safe_filename = _safe_name(filename)
     kind = _kind(filename)
     if kind == "media":
         return {
-            "filename": _safe_name(filename),
+            "filename": safe_filename,
             "text": "",
-            "files": [IngestedFile(_safe_name(filename), "media", size_bytes=len(data)).as_dict()],
+            "files": [IngestedFile(safe_filename, "media", size_bytes=len(data)).as_dict()],
             "media_files": 1,
             "warning": "Media is inventoried only; no image/video interpretation is performed.",
         }
+    if kind == "archive":
+        text, inventory = _ingest_zip(data, filename)
+        files = [item.as_dict() for item in inventory]
+        return {
+            "filename": safe_filename,
+            "text": text,
+            "files": files,
+            "media_files": sum(item.kind == "media" for item in inventory),
+            "warning": "Media is inventoried only; no image/video interpretation is performed.",
+        }
     text = _extract_by_name(filename, data)
-    inventory = [IngestedFile(_safe_name(filename), kind, len(text), len(data))]
     if len(text) > MAX_INPUT_CHARS:
         raise ValueError("extracted text exceeds the 10 MB limit")
     return {
-        "filename": _safe_name(filename),
+        "filename": safe_filename,
         "text": text,
-        "files": [item.as_dict() for item in inventory],
+        "files": [IngestedFile(safe_filename, kind, len(text), len(data)).as_dict()],
         "media_files": 0,
         "warning": None,
-    } if kind != "archive" else {
-        "filename": _safe_name(filename),
-        "text": text,
-        "files": [item.as_dict() for item in _ingest_zip(data, filename)[1]],
-        "media_files": sum(item["kind"] == "media" for item in _ingest_zip(data, filename)[1]),
-        "warning": "Media is inventoried only; no image/video interpretation is performed.",
     }
