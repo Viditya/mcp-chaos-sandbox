@@ -28,6 +28,7 @@ async def upload_private_chat(
     file: UploadFile = File(...),
     redact: bool = True,
     top_terms: int = Query(default=30, ge=1, le=100),
+    include_text: bool = Query(default=False),
     _token: str = Depends(require_bearer_token),
 ) -> dict[str, Any]:
     if not file.filename:
@@ -64,5 +65,7 @@ async def upload_private_chat(
         "inference_policy": {"direct_text_evidence": True, "photo_or_ocr_provenance_required": True, "identity_inference": False, "consent_inference": False, "sexual_activity_inference": False, "unwritten_events": False},
     }
     result["file"] = {k: v for k, v in ingested.items() if k != "text"}
+    if include_text:
+        result["extracted_text"] = source
     result["redacted_before_analysis"] = redact
     return result

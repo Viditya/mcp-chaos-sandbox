@@ -10,6 +10,7 @@ from html.parser import HTMLParser
 from io import BytesIO
 from pathlib import PurePosixPath
 import json
+import os
 import re
 import zipfile
 import zlib
@@ -30,6 +31,7 @@ DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".epub", ".zip"}
 SUPPORTED_EXTENSIONS = TEXT_EXTENSIONS | DOCUMENT_EXTENSIONS
 MAX_ARCHIVE_DEPTH = 4
 MAX_ARCHIVE_ENTRIES = 2_000
+MAX_PDF_PAGES = int(os.getenv("PRIVATE_CHAT_MAX_PDF_PAGES", "1000"))
 
 
 @dataclass
@@ -94,8 +96,8 @@ def _extract_pdf(data: bytes) -> str:
         raise ValueError("invalid or unreadable PDF") from exc
     if reader.is_encrypted:
         raise ValueError("encrypted PDFs are not supported")
-    if len(reader.pages) > 250:
-        raise ValueError("PDF exceeds the 250-page extraction limit")
+    if len(reader.pages) > MAX_PDF_PAGES:
+        raise ValueError(f"PDF exceeds the {MAX_PDF_PAGES}-page extraction limit")
     parts = []
     char_count = 0
     for page in reader.pages:
@@ -224,6 +226,7 @@ def ingest_file(filename: str, data: bytes) -> dict[str, Any]:
             "files": [IngestedFile(safe_filename, "media", size_bytes=len(data)).as_dict()],
             "media_files": 1,
             "warning": "Media is inventoried only; no image/video interpretation is performed.",
+            "text_source": "none",
         }
     if kind == "archive":
         try:
@@ -239,6 +242,7 @@ def ingest_file(filename: str, data: bytes) -> dict[str, Any]:
             "files": files,
             "media_files": sum(item.kind == "media" for item in inventory),
             "warning": "Media is inventoried only; no image/video interpretation is performed.",
+            "text_source": "embedded_text_or_container",
         }
     try:
         text = _extract_by_name(filename, data)
@@ -252,4 +256,5 @@ def ingest_file(filename: str, data: bytes) -> dict[str, Any]:
         "files": [IngestedFile(safe_filename, kind, len(text), len(data)).as_dict()],
         "media_files": 0,
         "warning": None,
+        "text_source": "embedded_text",
     }
