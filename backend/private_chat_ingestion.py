@@ -104,7 +104,7 @@ def _extract_pdf(data: bytes) -> str:
         text = page.extract_text() or ""
         char_count += len(text)
         if char_count > MAX_INPUT_CHARS:
-            raise ValueError("extracted PDF text exceeds the 10 MB limit")
+            raise ValueError("extracted PDF text exceeds the 50 MB limit")
         parts.append(text)
     text = "\n".join(parts)
     if not text.strip():
@@ -116,7 +116,7 @@ def _extract_docx(data: bytes) -> str:
     with zipfile.ZipFile(BytesIO(data)) as archive:
         info = archive.getinfo("word/document.xml")
         if info.file_size > MAX_INPUT_CHARS:
-            raise ValueError("DOCX document XML exceeds the 10 MB limit")
+            raise ValueError("DOCX document XML exceeds the 50 MB limit")
         xml = archive.read(info)
     root = ET.fromstring(xml)
     ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
@@ -138,7 +138,7 @@ def _extract_epub(data: bytes) -> str:
             if suffix in {".xhtml", ".html", ".htm"}:
                 total_size += info.file_size
                 if total_size > MAX_INPUT_CHARS:
-                    raise ValueError("EPUB text exceeds the 10 MB limit")
+                    raise ValueError("EPUB text exceeds the 50 MB limit")
                 parser = _HTMLText()
                 parser.feed(archive.read(info).decode('utf-8', errors='replace'))
                 parts.append(parser.text())
@@ -170,7 +170,7 @@ def _ingest_zip(
                 raise ValueError("archive contains an unsafe path")
             budget.uncompressed_bytes += info.file_size
             if budget.uncompressed_bytes > MAX_INPUT_CHARS:
-                raise ValueError("archive uncompressed content exceeds the 10 MB limit")
+                raise ValueError("archive uncompressed content exceeds the 50 MB limit")
             kind = _kind(info.filename)
             if kind == "media":
                 inventory.append(IngestedFile(info.filename, "media", size_bytes=info.file_size))
@@ -216,7 +216,7 @@ def ingest_file(filename: str, data: bytes) -> dict[str, Any]:
     if not filename or not isinstance(data, bytes):
         raise TypeError("filename and data are required")
     if len(data) > MAX_INPUT_CHARS:
-        raise ValueError("file exceeds the 10 MB limit")
+        raise ValueError("file exceeds the 50 MB limit")
     safe_filename = _safe_name(filename)
     kind = _kind(filename)
     if kind == "media":
@@ -234,7 +234,7 @@ def ingest_file(filename: str, data: bytes) -> dict[str, Any]:
         except (zipfile.BadZipFile, KeyError, ET.ParseError, RuntimeError, OSError, EOFError, zlib.error) as exc:
             raise ValueError("invalid or unreadable archive") from exc
         if len(text) > MAX_INPUT_CHARS:
-            raise ValueError("extracted text exceeds the 10 MB limit")
+            raise ValueError("extracted text exceeds the 50 MB limit")
         files = [item.as_dict() for item in inventory]
         return {
             "filename": safe_filename,
@@ -249,7 +249,7 @@ def ingest_file(filename: str, data: bytes) -> dict[str, Any]:
     except (zipfile.BadZipFile, KeyError, ET.ParseError, RuntimeError, OSError, EOFError, zlib.error) as exc:
         raise ValueError("invalid or unreadable document container") from exc
     if len(text) > MAX_INPUT_CHARS:
-        raise ValueError("extracted text exceeds the 10 MB limit")
+        raise ValueError("extracted text exceeds the 50 MB limit")
     return {
         "filename": safe_filename,
         "text": text,

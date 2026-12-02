@@ -1,6 +1,6 @@
 import pytest
 
-from private_chat_engine import analyze_export, parse_export, redact_text
+from private_chat_engine import MAX_INPUT_CHARS, analyze_export, parse_export, redact_text
 
 def test_empty_and_wrong_input_are_rejected():
     with pytest.raises(ValueError): analyze_export('')
@@ -118,7 +118,7 @@ def test_sensitive_terms_are_visible_text_labels_only():
 
 def test_analysis_rejects_oversized_input_deterministically():
     with pytest.raises(ValueError):
-        analyze_export('x' * 10_000_001)
+        analyze_export('x' * (MAX_INPUT_CHARS + 1))
 
 
 def test_sensitive_markers_are_classified_without_crashing_or_inference():
