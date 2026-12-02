@@ -41,6 +41,7 @@ try:  # Supports both ``uvicorn backend.main:app`` and tests importing from back
     from .memory_os import QdrantGraphMemory, SQLiteMemory
     from .knowledge_index import LocalKnowledgeIndex
     from .memory_api import router as memory_router
+    from .private_chat_api import router as private_chat_router
     from .memory_os import IdempotencyConflict, IdempotencyInProgress
 except ImportError:  # pragma: no cover - exercised by the legacy direct-module test layout.
     from auth import require_bearer_token
@@ -58,6 +59,7 @@ except ImportError:  # pragma: no cover - exercised by the legacy direct-module 
     from memory_os import QdrantGraphMemory, SQLiteMemory
     from knowledge_index import LocalKnowledgeIndex
     from memory_api import router as memory_router
+    from private_chat_api import router as private_chat_router
     from memory_os import IdempotencyConflict, IdempotencyInProgress
 
 
@@ -131,6 +133,7 @@ app = FastAPI(
     lifespan=combine_lifespans,
 )
 app.include_router(memory_router)
+app.include_router(private_chat_router)
 
 
 def _memory_db() -> SQLiteMemory:
