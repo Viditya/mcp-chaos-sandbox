@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.responses import StreamingResponse
+import httpx
 
 # Load environment configuration from root .env if present
 env_path = Path(__file__).resolve().parent.parent / ".env"
@@ -99,20 +100,38 @@ async def combine_lifespans(app: FastAPI) -> AsyncGenerator[None, None]:
     )
     app.state.memory_sqlite = SQLiteMemory(database_path)
     app.state.memory_graph = None
+    app.state.memory_qdrant_client = None
     qdrant_url = os.getenv("QDRANT_URL")
     if qdrant_url:
         from qdrant_client import QdrantClient
 
-        client = QdrantClient(url=qdrant_url, api_key=os.getenv("QDRANT_API_KEY"))
+        client = (
+            QdrantClient(":memory:")
+            if qdrant_url == "memory://"
+            else QdrantClient(url=qdrant_url, api_key=os.getenv("QDRANT_API_KEY"), timeout=2)
+        )
         graph = QdrantGraphMemory(
             client,
             collection=os.getenv("QDRANT_COLLECTION", "kalki_memory"),
             vector_size=int(os.getenv("QDRANT_VECTOR_SIZE", "1536")),
         )
-        graph.ensure_collection()
+        for attempt in range(30):
+            try:
+                graph.ensure_collection()
+                break
+            except httpx.TransportError:
+                if attempt == 29:
+                    raise
+                await asyncio.sleep(1)
         app.state.memory_graph = graph
+        app.state.memory_qdrant_client = client
     async with mcp_subapp_lifespan(app):
-        yield
+        try:
+            yield
+        finally:
+            client = getattr(app.state, "memory_qdrant_client", None)
+            if client is not None:
+                client.close()
 
 
 

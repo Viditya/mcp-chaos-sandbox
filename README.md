@@ -82,7 +82,7 @@ The API now provides concrete contracts for the three planned memory tiers:
 
 The same storage contracts are available as local stdio MCP tools through `python -m backend.memory_mcp`: `pin_memory`, `read_pinned_memory`, `update_rolling_summary`, `write_graph_memory`, and `search_graph_memory`. Tier 1 and Tier 2 writes are committed with their idempotency records in the same SQLite transaction. Reusing a key with different content returns a conflict. Chaos execution also reserves its request key before running and replays the original telemetry result on retry; an interrupted reservation fails closed instead of executing twice.
 
-SQLite persists at `data/kalki_memory.db` by default. Docker Compose mounts a named volume at `/app/data`. Set `QDRANT_URL`, `QDRANT_COLLECTION`, and `QDRANT_VECTOR_SIZE` to enable Tier 3; embeddings must match the configured dimension. No embedding model is bundled, so the caller owns embedding generation.
+SQLite persists at `data/kalki_memory.db` by default. Docker Compose starts Qdrant and mounts named volumes for both stores, so Tier 3 is enabled in the standard container setup. For non-Compose runs, set `QDRANT_URL`, `QDRANT_COLLECTION`, and `QDRANT_VECTOR_SIZE`; embeddings must match the configured dimension. No embedding model is bundled, so the caller owns embedding generation. The test suite exercises graph upsert/search against Qdrant's local in-memory client; deployment connectivity still depends on the configured Qdrant service.
 
 ### 1. System-1 Confidence Gatekeeper & 2-Strike Loop Breaker
 * **Confidence Floor:** Requests scoring $<0.70$ are routed to deterministic clarification fallbacks without invoking expensive LLM turns.
