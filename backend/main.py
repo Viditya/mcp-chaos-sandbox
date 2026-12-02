@@ -6,6 +6,7 @@ SSE Telemetry Stream, and Stage-Level Aggregator Ground-Truth Verification.
 
 import asyncio
 from contextlib import asynccontextmanager
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -20,21 +21,40 @@ env_path = Path(__file__).resolve().parent.parent / ".env"
 load_dotenv(dotenv_path=env_path)
 
 
-from schemas import (
-    AggregatorVerificationReport,
-    ChaosConfig,
-    FaultCategory,
-    SandboxTaskRequest,
-    TelemetryEvent,
-    ToolMetadataContract,
-    TriggerStrategy,
-)
-from gatekeeper import System1Gatekeeper
-from chaos_harness import (
-    execute_with_chaos_harness,
-    get_task_chaos_counters,
-    reset_task_chaos_state,
-)
+try:  # Supports both ``uvicorn backend.main:app`` and tests importing from backend/.
+    from .schemas import (
+        AggregatorVerificationReport,
+        ChaosConfig,
+        FaultCategory,
+        SandboxTaskRequest,
+        TelemetryEvent,
+        ToolMetadataContract,
+        TriggerStrategy,
+    )
+    from .gatekeeper import System1Gatekeeper
+    from .chaos_harness import (
+        execute_with_chaos_harness,
+        get_task_chaos_counters,
+        reset_task_chaos_state,
+    )
+    from .memory_os import QdrantGraphMemory, SQLiteMemory
+    from .memory_api import router as memory_router
+    from .memory_os import IdempotencyConflict, IdempotencyInProgress
+except ImportError:  # pragma: no cover - exercised by the legacy direct-module test layout.
+    from schemas import (
+        AggregatorVerificationReport,
+        ChaosConfig,
+        FaultCategory,
+        SandboxTaskRequest,
+        TelemetryEvent,
+        ToolMetadataContract,
+        TriggerStrategy,
+    )
+    from gatekeeper import System1Gatekeeper
+    from chaos_harness import execute_with_chaos_harness, get_task_chaos_counters, reset_task_chaos_state
+    from memory_os import QdrantGraphMemory, SQLiteMemory
+    from memory_api import router as memory_router
+    from memory_os import IdempotencyConflict, IdempotencyInProgress
 
 
 security_scheme = HTTPBearer(auto_error=True)
@@ -74,6 +94,23 @@ async def combine_lifespans(app: FastAPI) -> AsyncGenerator[None, None]:
     to prevent silent startup hook failures.
     """
     app.state.telemetry_ledger = []
+    database_path = os.getenv(
+        "KALKI_MEMORY_DB", str(Path(__file__).resolve().parent.parent / "data" / "kalki_memory.db")
+    )
+    app.state.memory_sqlite = SQLiteMemory(database_path)
+    app.state.memory_graph = None
+    qdrant_url = os.getenv("QDRANT_URL")
+    if qdrant_url:
+        from qdrant_client import QdrantClient
+
+        client = QdrantClient(url=qdrant_url, api_key=os.getenv("QDRANT_API_KEY"))
+        graph = QdrantGraphMemory(
+            client,
+            collection=os.getenv("QDRANT_COLLECTION", "kalki_memory"),
+            vector_size=int(os.getenv("QDRANT_VECTOR_SIZE", "1536")),
+        )
+        graph.ensure_collection()
+        app.state.memory_graph = graph
     async with mcp_subapp_lifespan(app):
         yield
 
@@ -85,6 +122,18 @@ app = FastAPI(
     version="1.0.0",
     lifespan=combine_lifespans,
 )
+app.include_router(memory_router)
+
+
+def _memory_db() -> SQLiteMemory:
+    store = getattr(app.state, "memory_sqlite", None)
+    if store is None:
+        database_path = os.getenv(
+            "KALKI_MEMORY_DB", str(Path(__file__).resolve().parent.parent / "data" / "kalki_memory.db")
+        )
+        store = SQLiteMemory(database_path)
+        app.state.memory_sqlite = store
+    return store
 
 
 
@@ -96,6 +145,11 @@ async def health_check() -> Dict[str, Any]:
         "mcp_session_ready": getattr(app.state, "mcp_session_ready", False),
         "sandbox_mode": os.getenv("SANDBOX_MODE", "docker-cloud-microvm"),
         "environment": os.getenv("SANDBOX_ENV", "development"),
+        "memory_os": {
+            "pinned_state": hasattr(app.state, "memory_sqlite"),
+            "rolling_summary": hasattr(app.state, "memory_sqlite"),
+            "graph_vector": getattr(app.state, "memory_graph", None) is not None,
+        },
     }
 
 
@@ -126,13 +180,28 @@ async def execute_sandbox_task(
     """
     Executes a single MCP tool call through the System-1 Gatekeeper and AgentChaos Harness.
     """
+    canonical_request = json.dumps(request.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
+    request_hash = hashlib.sha256(canonical_request.encode()).hexdigest()
+    try:
+        idempotency_state, cached = _memory_db().claim_idempotency(
+            operation="chaos_execute",
+            idempotency_key=request.idempotency_key,
+            request_hash=request_hash,
+        )
+    except IdempotencyConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except IdempotencyInProgress as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if idempotency_state == "replay" and cached is not None:
+        return TelemetryEvent.model_validate(cached)
+
     action, reason = gatekeeper.evaluate(request)
     config = request.chaos_config or ChaosConfig(experiment_id="default-clean")
 
 
     if action != "proceed":
         calls, fires = get_task_chaos_counters()
-        return TelemetryEvent(
+        result = TelemetryEvent(
             session_id=request.session_id,
             call_counter=calls,
             fire_counter=fires,
@@ -146,6 +215,12 @@ async def execute_sandbox_task(
             recovered=True,
             detail=reason,
         )
+        _memory_db().complete_idempotency(
+            operation="chaos_execute",
+            idempotency_key=request.idempotency_key,
+            response=result.model_dump(mode="json"),
+        )
+        return result
 
 
     reset_task_chaos_state(config)
@@ -197,7 +272,7 @@ async def execute_sandbox_task(
         detail_msg = "Clean execution completed."
 
 
-    return TelemetryEvent(
+    result = TelemetryEvent(
         session_id=request.session_id,
         call_counter=calls,
         fire_counter=fires,
@@ -211,6 +286,12 @@ async def execute_sandbox_task(
         recovered=recovered,
         detail=detail_msg,
     )
+    _memory_db().complete_idempotency(
+        operation="chaos_execute",
+        idempotency_key=request.idempotency_key,
+        response=result.model_dump(mode="json"),
+    )
+    return result
 
 
 

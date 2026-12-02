@@ -1,0 +1,116 @@
+"""Local stdio MCP tools for KALKI Memory OS.
+
+Run from the repository root with ``python -m backend.memory_mcp``. MCP tools
+share the same SQLite and Qdrant contracts as the authenticated HTTP API.
+"""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+from fastmcp import FastMCP
+
+try:
+    from .memory_os import IdempotencyConflict, QdrantGraphMemory, RevisionConflict, SQLiteMemory
+except ImportError:  # Supports launching/testing with backend/ directly on sys.path.
+    from memory_os import IdempotencyConflict, QdrantGraphMemory, RevisionConflict, SQLiteMemory
+
+
+def _database_path() -> str:
+    return os.getenv("KALKI_MEMORY_DB", str(Path(__file__).resolve().parent.parent / "data" / "kalki_memory.db"))
+
+
+memory = SQLiteMemory(_database_path())
+graph: QdrantGraphMemory | None = None
+if os.getenv("QDRANT_URL"):
+    from qdrant_client import QdrantClient
+
+    graph = QdrantGraphMemory(
+        QdrantClient(url=os.environ["QDRANT_URL"], api_key=os.getenv("QDRANT_API_KEY")),
+        collection=os.getenv("QDRANT_COLLECTION", "kalki_memory"),
+        vector_size=int(os.getenv("QDRANT_VECTOR_SIZE", "1536")),
+    )
+    graph.ensure_collection()
+
+mcp = FastMCP("KALKI Memory OS")
+
+
+@mcp.tool()
+def pin_memory(key: str, value: str, idempotency_key: str) -> dict[str, Any]:
+    """Create or update durable Tier 1 pinned state. Replays are safe by key."""
+    if not key or len(key) > 128 or not value or len(value) > 20_000:
+        raise ValueError("key must be 1–128 chars and value must be 1–20000 chars.")
+    if not 8 <= len(idempotency_key) <= 128:
+        raise ValueError("idempotency_key must be 8–128 characters.")
+    item, replayed = memory.pin_idempotent(idempotency_key=idempotency_key, key=key, value=value)
+    return {**item.__dict__, "replayed": replayed}
+
+
+@mcp.tool()
+def read_pinned_memory(key: str) -> dict[str, Any] | None:
+    """Read a Tier 1 pinned memory record by key."""
+    item = memory.get_pinned(key)
+    return None if item is None else item.__dict__
+
+
+@mcp.tool()
+def update_rolling_summary(
+    scope: str,
+    summary: str,
+    idempotency_key: str,
+    expected_revision: int | None = None,
+) -> dict[str, Any]:
+    """Replace Tier 2 rolling summary using revision checks and idempotent writes."""
+    if not scope or len(scope) > 128 or not summary or len(summary) > 50_000:
+        raise ValueError("scope must be 1–128 chars and summary must be 1–50000 chars.")
+    if not 8 <= len(idempotency_key) <= 128:
+        raise ValueError("idempotency_key must be 8–128 characters.")
+    try:
+        item, replayed = memory.put_summary_idempotent(
+            idempotency_key=idempotency_key,
+            scope=scope,
+            summary=summary,
+            expected_revision=expected_revision,
+        )
+    except (IdempotencyConflict, RevisionConflict) as exc:
+        raise ValueError(str(exc)) from exc
+    return {**item.__dict__, "replayed": replayed}
+
+
+@mcp.tool()
+def write_graph_memory(
+    memory_id: str,
+    text: str,
+    vector: list[float],
+    entities: list[str] | None = None,
+    relations: list[dict[str, str]] | None = None,
+    metadata: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Upsert Tier 3 semantic memory with entity and relation payloads."""
+    if graph is None:
+        raise RuntimeError("Qdrant graph memory is not configured.")
+    graph.upsert(
+        memory_id=memory_id,
+        text=text,
+        vector=vector,
+        entities=entities or [],
+        relations=relations or [],
+        metadata=metadata or {},
+    )
+    return {"stored": True, "memory_id": memory_id}
+
+
+@mcp.tool()
+def search_graph_memory(vector: list[float], limit: int = 5) -> list[dict[str, Any]]:
+    """Search Tier 3 semantic memory using a caller-provided embedding vector."""
+    if graph is None:
+        raise RuntimeError("Qdrant graph memory is not configured.")
+    if not 1 <= limit <= 50:
+        raise ValueError("limit must be between 1 and 50.")
+    return graph.search(vector=vector, limit=limit)
+
+
+if __name__ == "__main__":
+    mcp.run()

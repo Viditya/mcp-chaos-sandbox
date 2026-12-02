@@ -162,3 +162,7 @@ backend/captures/
 
 __pycache__/
 *.pyc
+data/
+*.sqlite3
+*.db-wal
+*.db-shm

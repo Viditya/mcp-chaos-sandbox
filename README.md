@@ -6,7 +6,7 @@
 [![Python 3.12](https://img.shields.io/badge/python-3.12-blue.svg)](https://www.python.org/downloads/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.115.0-009688.svg)](https://fastapi.tiangolo.com/)
 [![FastMCP](https://img.shields.io/badge/FastMCP-0.4.1-orange.svg)](https://github.com/jlowin/fastmcp)
-[![Tests Passing](https://img.shields.io/badge/tests-9%2F9%20passed-brightgreen.svg)]()
+[![Test Coverage](https://img.shields.io/badge/tests-unit%20%2B%20integration-blue.svg)]()
 [![Docker Sandboxes](https://img.shields.io/badge/Docker-sbx%20cloud%20microVM-2496ED.svg)](https://docs.docker.com/ai/sandboxes/)
 
 ---
@@ -70,6 +70,20 @@ flowchart TD
 
 ## ⚡ Key Capabilities
 
+### 0. KALKI Three-Tier Memory OS
+
+The API now provides concrete contracts for the three planned memory tiers:
+
+| Tier | Store | Contract | Behavior |
+|---|---|---|---|
+| Pinned state | SQLite | `GET/PUT /api/v1/memory/pinned` | Durable key/value state; writes require an `Idempotency-Key` header. |
+| Rolling summary | SQLite | `GET/PUT /api/v1/memory/summary` | Durable per-scope summary with monotonic revisions and optional `expected_revision` compare-and-set. |
+| Graph/vector memory | Qdrant | `PUT /api/v1/memory/graph`, `POST /api/v1/memory/graph/search` | Caller supplies embeddings; payload stores text, entities, relations, and metadata. The service returns 503 when Qdrant is not configured. |
+
+The same storage contracts are available as local stdio MCP tools through `python -m backend.memory_mcp`: `pin_memory`, `read_pinned_memory`, `update_rolling_summary`, `write_graph_memory`, and `search_graph_memory`. Tier 1 and Tier 2 writes are committed with their idempotency records in the same SQLite transaction. Reusing a key with different content returns a conflict. Chaos execution also reserves its request key before running and replays the original telemetry result on retry; an interrupted reservation fails closed instead of executing twice.
+
+SQLite persists at `data/kalki_memory.db` by default. Docker Compose mounts a named volume at `/app/data`. Set `QDRANT_URL`, `QDRANT_COLLECTION`, and `QDRANT_VECTOR_SIZE` to enable Tier 3; embeddings must match the configured dimension. No embedding model is bundled, so the caller owns embedding generation.
+
 ### 1. System-1 Confidence Gatekeeper & 2-Strike Loop Breaker
 * **Confidence Floor:** Requests scoring $<0.70$ are routed to deterministic clarification fallbacks without invoking expensive LLM turns.
 * **Circuit Breaker:** Tracks consecutive failures per session ID. If two consecutive failures occur (`status >= 500`, `finish_reason == length`, or malformed payload), the circuit trips and executes deterministic fallback routing.
@@ -93,25 +107,28 @@ Following official challenge best practices, `backend/sbx_cloud_fanout.sh` guara
 
 ## 🧪 Verification & Test Suite
 
-All 9 test scenarios (unit resilience and API integration) pass deterministically:
+The unit and API integration suite covers the resilience harness, memory tiers, idempotency, and service contracts:
 
 ```bash
 # Run complete test verification suite
 pytest backend/ -v
 ```
 
+`backend/test_memory_os.py` covers SQLite restart persistence, pinned and rolling-tier contracts, revision conflicts, idempotent replay/key collisions, MCP tool registration, and the unavailable-Qdrant behavior. Live Qdrant integration still requires a configured Qdrant service.
+
 ### Verified Test Matrix:
-| Test Name | Target Behavior | Outcome |
+| Test Name | Target Behavior | Coverage |
 |---|---|---|
-| `test_mcp38_docstring_poisoning_blocked` | Rejects adversarial / multi-intent tool docstrings | ✅ PASSED |
-| `test_system1_gatekeeper_confidence_and_loop_breaker` | Enforces 70% threshold and trips circuit on 2 strikes | ✅ PASSED |
-| `test_omission_fault_truncates_to_30_percent` | Injects 30% truncation + forces `finish_reason='length'` | ✅ PASSED |
-| `test_burst_strategy_fires_three_consecutive_calls` | Exercises Burst(3) on calls 2, 3, 4 while keeping 1 & 5 clean | ✅ PASSED |
-| `test_health_check_endpoint` | Validates ASGI health status and dynamic `.env` environment | ✅ PASSED |
-| `test_mcp_register_tool_auth_required` | Validates JWT bearer token and MCP scope contracts | ✅ PASSED |
-| `test_aggregator_ground_truth_interception` | Validates stage-level override of corrupted summaries | ✅ PASSED |
-| `test_chaos_execute_clean_run` | Validates live tool execution and telemetry recording | ✅ PASSED |
-| `test_frontend_root_static_serving` | Verifies root GET `/` delivers compiled React 18 UI bundle | ✅ PASSED |
+| `test_mcp38_docstring_poisoning_blocked` | Rejects adversarial / multi-intent tool docstrings | Covered |
+| `test_system1_gatekeeper_confidence_and_loop_breaker` | Enforces 70% threshold and trips circuit on 2 strikes | Covered |
+| `test_omission_fault_truncates_to_30_percent` | Injects 30% truncation + forces `finish_reason='length'` | Covered |
+| `test_burst_strategy_fires_three_consecutive_calls` | Exercises Burst(3) on calls 2, 3, 4 and leaves 1 & 5 clean | Covered |
+| `test_health_check_endpoint` | Validates ASGI health status and dynamic `.env` environment | Covered |
+| `test_mcp_register_tool_auth_required` | Validates bearer-token requirement and tool registration contract | Covered |
+| `test_aggregator_ground_truth_interception` | Validates stage-level override of corrupted summaries | Covered |
+| `test_chaos_execute_clean_run` | Validates tool execution and telemetry recording | Covered |
+| `test_frontend_root_static_serving` | Verifies root GET `/` delivers compiled React UI bundle | Covered |
+| `backend/test_memory_os.py` | Covers memory persistence, write replay, revision conflicts, key collisions, and unavailable Qdrant behavior | Covered |
 
 ---
 

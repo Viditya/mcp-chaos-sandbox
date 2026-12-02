@@ -3,6 +3,7 @@ test_api_endpoints.py — Integration test suite for FastAPI + FastMCP endpoints
 """
 
 import pytest
+from pathlib import Path
 from fastapi.testclient import TestClient
 from main import app
 
@@ -81,6 +82,8 @@ def test_chaos_execute_clean_run() -> None:
 
 def test_frontend_root_static_serving() -> None:
     """Verifies that GET / serves the built React frontend application."""
+    if not (Path(__file__).resolve().parent.parent / "frontend" / "dist").exists():
+        pytest.skip("Build the frontend before checking static dashboard delivery.")
     response = client.get("/")
     assert response.status_code == 200
     assert "<!DOCTYPE html>" in response.text

@@ -1,0 +1,151 @@
+"""HTTP contracts for the KALKI three-tier Memory OS."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field
+
+from memory_os import IdempotencyConflict, RevisionConflict, SQLiteMemory
+
+router = APIRouter(prefix="/api/v1/memory", tags=["memory-os"])
+bearer = HTTPBearer(auto_error=True)
+
+
+class PinnedWrite(BaseModel):
+    key: str = Field(min_length=1, max_length=128)
+    value: str = Field(min_length=1, max_length=20_000)
+
+
+class SummaryWrite(BaseModel):
+    scope: str = Field(min_length=1, max_length=128)
+    summary: str = Field(min_length=1, max_length=50_000)
+    expected_revision: int | None = Field(default=None, ge=0)
+
+
+class GraphMemoryWrite(BaseModel):
+    memory_id: str = Field(min_length=1, max_length=128)
+    text: str = Field(min_length=1, max_length=20_000)
+    vector: list[float] = Field(min_length=1, max_length=8192)
+    entities: list[str] = Field(default_factory=list, max_length=128)
+    relations: list[dict[str, str]] = Field(default_factory=list, max_length=256)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class GraphMemorySearch(BaseModel):
+    vector: list[float] = Field(min_length=1, max_length=8192)
+    limit: int = Field(default=5, ge=1, le=50)
+
+
+def _require_bearer(credentials: HTTPAuthorizationCredentials = Depends(bearer)) -> None:
+    if len(credentials.credentials) < 8:
+        raise HTTPException(status_code=401, detail="Invalid or missing sandbox bearer token.")
+
+
+def _memory(request: Request) -> SQLiteMemory:
+    store = getattr(request.app.state, "memory_sqlite", None)
+    if store is None:
+        database_path = os.getenv(
+            "KALKI_MEMORY_DB", str(Path(__file__).resolve().parent.parent / "data" / "kalki_memory.db")
+        )
+        store = SQLiteMemory(database_path)
+        request.app.state.memory_sqlite = store
+    return store
+
+
+def _idempotency_key(value: str | None = Header(default=None, alias="Idempotency-Key")) -> str:
+    if not value or not 8 <= len(value) <= 128:
+        raise HTTPException(status_code=400, detail="Idempotency-Key header must be 8–128 characters.")
+    return value
+
+
+@router.put("/pinned", status_code=200, dependencies=[Depends(_require_bearer)])
+def write_pinned(
+    payload: PinnedWrite,
+    memory: SQLiteMemory = Depends(_memory),
+    idempotency_key: str = Depends(_idempotency_key),
+) -> dict[str, Any]:
+    try:
+        item, replayed = memory.pin_idempotent(
+            idempotency_key=idempotency_key, key=payload.key, value=payload.value
+        )
+    except IdempotencyConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {**item.__dict__, "replayed": replayed}
+
+
+@router.get("/pinned", dependencies=[Depends(_require_bearer)])
+def list_pinned(limit: int = 100, memory: SQLiteMemory = Depends(_memory)) -> list[dict[str, Any]]:
+    if not 1 <= limit <= 500:
+        raise HTTPException(status_code=422, detail="limit must be between 1 and 500.")
+    return [item.__dict__ for item in memory.list_pinned(limit)]
+
+
+@router.get("/pinned/{key}", dependencies=[Depends(_require_bearer)])
+def get_pinned(key: str, memory: SQLiteMemory = Depends(_memory)) -> dict[str, Any]:
+    item = memory.get_pinned(key)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Pinned memory not found.")
+    return item.__dict__
+
+
+@router.put("/summary", status_code=200, dependencies=[Depends(_require_bearer)])
+def write_summary(
+    payload: SummaryWrite,
+    memory: SQLiteMemory = Depends(_memory),
+    idempotency_key: str = Depends(_idempotency_key),
+) -> dict[str, Any]:
+    try:
+        item, replayed = memory.put_summary_idempotent(
+            idempotency_key=idempotency_key,
+            scope=payload.scope,
+            summary=payload.summary,
+            expected_revision=payload.expected_revision,
+        )
+    except IdempotencyConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except RevisionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {**item.__dict__, "replayed": replayed}
+
+
+@router.get("/summary/{scope}", dependencies=[Depends(_require_bearer)])
+def get_summary(scope: str, memory: SQLiteMemory = Depends(_memory)) -> dict[str, Any]:
+    item = memory.get_summary(scope)
+    if item is None:
+        raise HTTPException(status_code=404, detail="Rolling summary not found.")
+    return item.__dict__
+
+
+@router.put("/graph", status_code=202, dependencies=[Depends(_require_bearer)])
+def write_graph_memory(payload: GraphMemoryWrite, request: Request) -> dict[str, Any]:
+    graph = getattr(request.app.state, "memory_graph", None)
+    if graph is None:
+        raise HTTPException(status_code=503, detail="Qdrant graph memory is not configured.")
+    try:
+        graph.upsert(
+            memory_id=payload.memory_id,
+            text=payload.text,
+            vector=payload.vector,
+            entities=payload.entities,
+            relations=payload.relations,
+            metadata=payload.metadata,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"stored": True, "memory_id": payload.memory_id}
+
+
+@router.post("/graph/search", dependencies=[Depends(_require_bearer)])
+def search_graph_memory(payload: GraphMemorySearch, request: Request) -> list[dict[str, Any]]:
+    graph = getattr(request.app.state, "memory_graph", None)
+    if graph is None:
+        raise HTTPException(status_code=503, detail="Qdrant graph memory is not configured.")
+    try:
+        return graph.search(vector=payload.vector, limit=payload.limit)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
