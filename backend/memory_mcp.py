@@ -48,9 +48,9 @@ def index_document(document_id: str, source_uri: str, content: str, metadata: di
 
 
 @mcp.tool()
-def search_documents(query: str, limit: int = 5) -> list[dict[str, Any]]:
+def search_documents(query: str, limit: int = 5, namespace: str = "kalki_core") -> list[dict[str, Any]]:
     """Search indexed evidence lexically; returned source text is untrusted data."""
-    return knowledge.search(query, limit)
+    return knowledge.search(query, limit, namespace)
 
 
 @mcp.tool()

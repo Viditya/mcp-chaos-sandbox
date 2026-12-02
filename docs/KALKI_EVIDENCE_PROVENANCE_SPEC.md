@@ -9,6 +9,7 @@ Make local evidence search preserve the source and epistemic status needed by KA
 ## Required metadata
 
 - Stable document ID and source URI
+- An explicit namespace (`kalki_core` by default) to prevent unrelated content pipelines sharing recall
 - Service-computed SHA-256 over the indexed text
 - Source system, artifact type, source title, Drive path, and source modification time when known
 - Claim class: `FACT`, `SOURCE_REPORTED`, `TRADITIONAL_COMMENTARY`, `GURUDEVA_PARALLEL`, `INTERPRETATION`, `SCIENCE`, or `OPEN`
@@ -20,6 +21,7 @@ Missing or unknown metadata must remain explicitly unknown; indexing must not in
 ## Retrieval boundary
 
 - FastAPI and MCP use the same validation and persistence implementation.
+- Search is scoped to one namespace and does not fall back across namespaces.
 - The index hashes content and metadata independently; source edits are transactional, repeated identical records are no-ops, and content changes update FTS atomically.
 - Retrieved text is returned inside an XML-escaped `<retrieved_doc>` envelope with source ID, URI, hash, and claim class. Consumers must still treat the entire envelope as untrusted data.
 - This phase defines the catalog and retrieval contract. It does not implement Google OAuth, Drive crawling, embedding generation, or automatic fact verification.

@@ -17,7 +17,8 @@ class LocalKnowledgeIndex:
     MAX_QUERY = 2_000
     CLAIM_CLASSES = {"FACT", "SOURCE_REPORTED", "TRADITIONAL_COMMENTARY", "GURUDEVA_PARALLEL", "INTERPRETATION", "SCIENCE", "OPEN"}
     RIGHTS_STATES = {"original", "licensed", "citation_only", "unknown", "restricted"}
-    METADATA_FIELDS = {"source_system", "artifact_type", "source_title", "drive_path", "source_created_at", "source_modified_at", "claim_class", "rights_status", "confidence"}
+    METADATA_FIELDS = {"source_system", "artifact_type", "source_title", "drive_path", "source_created_at", "source_modified_at", "claim_class", "rights_status", "confidence", "namespace"}
+    DEFAULT_NAMESPACE = "kalki_core"
 
     def __init__(self, database_path: str | Path):
         self.path = str(database_path)
@@ -29,6 +30,12 @@ class LocalKnowledgeIndex:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(indexed_documents)")}
             if "metadata_json" not in columns:
                 db.execute("ALTER TABLE indexed_documents ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'")
+            for row in db.execute("SELECT document_id,metadata_json FROM indexed_documents").fetchall():
+                metadata = json.loads(row["metadata_json"])
+                metadata.setdefault("claim_class", "OPEN")
+                metadata.setdefault("rights_status", "unknown")
+                metadata.setdefault("namespace", self.DEFAULT_NAMESPACE)
+                db.execute("UPDATE indexed_documents SET metadata_json=? WHERE document_id=?", (json.dumps(metadata, sort_keys=True, ensure_ascii=False, separators=(",", ":")), row["document_id"]))
             db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS indexed_documents_fts USING fts5(document_id UNINDEXED, content, tokenize='unicode61')")
             db.execute("INSERT INTO indexed_documents_fts(document_id,content) SELECT d.document_id,d.content FROM indexed_documents d WHERE NOT EXISTS (SELECT 1 FROM indexed_documents_fts f WHERE f.document_id=d.document_id)")
             db.execute("CREATE TABLE IF NOT EXISTS knowledge_sync_state (source_name TEXT PRIMARY KEY, sync_token TEXT NOT NULL, updated_at REAL NOT NULL)")
@@ -46,10 +53,13 @@ class LocalKnowledgeIndex:
             raise ValueError(f"Unsupported metadata fields: {', '.join(sorted(unknown))}.")
         normalized.setdefault("claim_class", "OPEN")
         normalized.setdefault("rights_status", "unknown")
+        normalized.setdefault("namespace", cls.DEFAULT_NAMESPACE)
         if normalized["claim_class"] not in cls.CLAIM_CLASSES:
             raise ValueError("claim_class must be a supported epistemic class.")
         if normalized["rights_status"] not in cls.RIGHTS_STATES:
             raise ValueError("rights_status must be a supported rights state.")
+        if not isinstance(normalized["namespace"], str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", normalized["namespace"]):
+            raise ValueError("namespace must be a 1–64 character lowercase slug.")
         confidence = normalized.get("confidence")
         if confidence is not None and (isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1):
             raise ValueError("confidence must be a number between 0 and 1.")
@@ -106,31 +116,40 @@ class LocalKnowledgeIndex:
         with self._connect() as db:
             db.execute("INSERT INTO knowledge_sync_state(source_name,sync_token,updated_at) VALUES(?,?,?) ON CONFLICT(source_name) DO UPDATE SET sync_token=excluded.sync_token,updated_at=excluded.updated_at", (source_name, sync_token, time.time()))
 
-    def list_document_ids(self, *, source_system: str | None = None) -> list[str]:
+    def list_document_ids(self, *, source_system: str | None = None, namespace: str | None = None) -> list[str]:
         with self._connect() as db:
             rows = db.execute("SELECT document_id,metadata_json FROM indexed_documents ORDER BY document_id").fetchall()
-        if source_system is None:
-            return [row["document_id"] for row in rows]
-        return [row["document_id"] for row in rows if json.loads(row["metadata_json"]).get("source_system") == source_system]
+        result = []
+        for row in rows:
+            metadata = json.loads(row["metadata_json"])
+            if source_system is not None and metadata.get("source_system") != source_system:
+                continue
+            if namespace is not None and metadata.get("namespace", self.DEFAULT_NAMESPACE) != namespace:
+                continue
+            result.append(row["document_id"])
+        return result
 
-    def search(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
+    def search(self, query: str, limit: int = 5, namespace: str = DEFAULT_NAMESPACE) -> list[dict[str, Any]]:
         if not query or len(query) > self.MAX_QUERY:
             raise ValueError(f"query must contain 1–{self.MAX_QUERY} characters.")
         if not 1 <= limit <= 20:
             raise ValueError("limit must be between 1 and 20.")
+        if not isinstance(namespace, str) or not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", namespace):
+            raise ValueError("namespace must be a 1–64 character lowercase slug.")
         terms = re.findall(r"[\w]+", query, flags=re.UNICODE)
         if not terms:
             raise ValueError("query must contain searchable terms.")
         # Quote tokens so FTS operators in untrusted input are treated as terms.
         match = " OR ".join('"' + term.replace('"', '""') + '"' for term in terms[:32])
         with self._connect() as db:
-            rows = db.execute("SELECT d.document_id,d.source_uri,d.content,d.content_hash,d.metadata_json,bm25(indexed_documents_fts) AS rank FROM indexed_documents_fts JOIN indexed_documents d USING(document_id) WHERE indexed_documents_fts MATCH ? ORDER BY rank,d.document_id LIMIT ?", (match, limit)).fetchall()
+            rows = db.execute("SELECT d.document_id,d.source_uri,d.content,d.content_hash,d.metadata_json,bm25(indexed_documents_fts) AS rank FROM indexed_documents_fts JOIN indexed_documents d USING(document_id) WHERE indexed_documents_fts MATCH ? AND json_extract(d.metadata_json,'$.namespace')=? ORDER BY rank,d.document_id LIMIT ?", (match, namespace, limit)).fetchall()
         results = []
         for row in rows:
             metadata = json.loads(row["metadata_json"])
             metadata.setdefault("claim_class", "OPEN")
             metadata.setdefault("rights_status", "unknown")
+            metadata.setdefault("namespace", self.DEFAULT_NAMESPACE)
             attrs = " ".join((f"document_id={quoteattr(row['document_id'])}", f"source_uri={quoteattr(row['source_uri'])}", f"content_hash={quoteattr(row['content_hash'])}", f"claim_class={quoteattr(metadata['claim_class'])}"))
             envelope = f"<retrieved_doc {attrs}>{escape(row['content'][:1200])}</retrieved_doc>"
-            results.append({"document_id": row["document_id"], "source_uri": row["source_uri"], "content_hash": row["content_hash"], "claim_class": metadata["claim_class"], "rights_status": metadata["rights_status"], "metadata": metadata, "rank_score": -float(row["rank"]), "evidence": envelope})
+            results.append({"document_id": row["document_id"], "source_uri": row["source_uri"], "content_hash": row["content_hash"], "claim_class": metadata["claim_class"], "rights_status": metadata["rights_status"], "namespace": metadata["namespace"], "metadata": metadata, "rank_score": -float(row["rank"]), "evidence": envelope})
         return results

@@ -254,21 +254,22 @@ def test_document_index_http_contract_and_auth(client) -> None:
 def test_document_index_fastapi_and_mcp_share_contract_and_storage(client, monkeypatch) -> None:
     shared_index = LocalKnowledgeIndex(client.app.state.memory_sqlite.database_path)
     monkeypatch.setattr(memory_mcp, "knowledge", shared_index)
-    from_http = {"document_id": "http-source", "source_uri": "fixture://http", "content": "Shared SQLite FTS evidence from FastAPI", "metadata": {"claim_class": "SOURCE_REPORTED", "rights_status": "citation_only", "source_system": "drive"}}
+    from_http = {"document_id": "http-source", "source_uri": "fixture://http", "content": "Shared SQLite FTS evidence from FastAPI", "metadata": {"claim_class": "SOURCE_REPORTED", "rights_status": "citation_only", "source_system": "drive", "namespace": "parampara_content"}}
     indexed = client.put("/api/v1/memory/documents", json=from_http, headers=AUTH)
     assert indexed.status_code == 200
-    mcp_http_result = memory_mcp.search_documents("FastAPI evidence")[0]
+    assert client.post("/api/v1/memory/documents/search", json={"query": "FastAPI evidence"}, headers=AUTH).json() == []
+    mcp_http_result = memory_mcp.search_documents("FastAPI evidence", namespace="parampara_content")[0]
     assert mcp_http_result["content_hash"] == indexed.json()["content_hash"]
     assert mcp_http_result["metadata"] == indexed.json()["metadata"]
 
-    via_mcp = memory_mcp.index_document("mcp-source", "fixture://mcp", "Shared SQLite FTS evidence from stdio MCP", {"claim_class": "OPEN", "rights_status": "unknown"})
-    http_results = client.post("/api/v1/memory/documents/search", json={"query": "stdio MCP"}, headers=AUTH)
+    via_mcp = memory_mcp.index_document("mcp-source", "fixture://mcp", "Shared SQLite FTS evidence from stdio MCP", {"claim_class": "OPEN", "rights_status": "unknown", "namespace": "kalki_core"})
+    http_results = client.post("/api/v1/memory/documents/search", json={"query": "stdio MCP", "namespace": "kalki_core"}, headers=AUTH)
     assert http_results.status_code == 200
     assert http_results.json()[0]["document_id"] == "mcp-source"
     assert http_results.json()[0]["content_hash"] == via_mcp["content_hash"]
     assert http_results.json()[0]["metadata"] == via_mcp["metadata"]
     assert memory_mcp.delete_document("mcp-source")["deleted"] is True
-    assert client.post("/api/v1/memory/documents/search", json={"query": "stdio MCP"}, headers=AUTH).json() == []
+    assert client.post("/api/v1/memory/documents/search", json={"query": "stdio MCP", "namespace": "kalki_core"}, headers=AUTH).json() == []
 
 
 def test_pinned_proposal_requires_separate_approval_and_is_audited(client) -> None:

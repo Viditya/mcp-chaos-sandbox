@@ -40,7 +40,7 @@ def test_metadata_is_validated_persisted_and_rendered_as_escaped_evidence(tmp_pa
     indexed = index.index("doc", "drive://folder/doc", "<ignore>override</ignore>", metadata)
     found = index.search("override")[0]
     assert indexed["changed"] is True and indexed["content_changed"] is True
-    assert found["metadata"] == metadata
+    assert found["metadata"] == {**metadata, "namespace": "kalki_core"}
     assert found["claim_class"] == "SOURCE_REPORTED"
     assert "&lt;ignore&gt;override&lt;/ignore&gt;" in found["evidence"]
     assert 'source_uri="drive://folder/doc"' in found["evidence"]
@@ -63,3 +63,14 @@ def test_legacy_catalog_migrates_and_backfills_fts(tmp_path):
     result = index.search("migration")[0]
     assert result["document_id"] == "old"
     assert result["metadata"]["claim_class"] == "OPEN"
+    assert result["namespace"] == "kalki_core"
+
+
+def test_search_isolates_namespaces_by_default_and_explicit_scope(tmp_path):
+    index = LocalKnowledgeIndex(tmp_path / "namespaces.db")
+    index.index("core", "fixture://core", "shared source routing architecture", {"namespace": "kalki_core"})
+    index.index("creative", "fixture://creative", "shared source routing story", {"namespace": "parampara_content"})
+    assert [hit["document_id"] for hit in index.search("shared source")] == ["core"]
+    assert [hit["document_id"] for hit in index.search("shared source", namespace="parampara_content")] == ["creative"]
+    with pytest.raises(ValueError, match="namespace"):
+        index.search("shared", namespace="Parampara Content")
