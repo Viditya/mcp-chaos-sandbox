@@ -12,6 +12,7 @@ from pathlib import PurePosixPath
 import json
 import re
 import zipfile
+import zlib
 from typing import Any
 import xml.etree.ElementTree as ET
 
@@ -27,6 +28,14 @@ MEDIA_EXTENSIONS = {
 }
 DOCUMENT_EXTENSIONS = {".pdf", ".docx", ".epub", ".zip"}
 SUPPORTED_EXTENSIONS = TEXT_EXTENSIONS | DOCUMENT_EXTENSIONS
+MAX_ARCHIVE_DEPTH = 4
+MAX_ARCHIVE_ENTRIES = 2_000
+
+
+@dataclass
+class _ZipBudget:
+    uncompressed_bytes: int = 0
+    entries: int = 0
 
 
 class _HTMLText(HTMLParser):
@@ -78,12 +87,35 @@ def _kind(filename: str) -> str:
 
 def _extract_pdf(data: bytes) -> str:
     from pypdf import PdfReader
-    return "\n".join(page.extract_text() or "" for page in PdfReader(BytesIO(data)).pages)
+    from pypdf.errors import PyPdfError
+    try:
+        reader = PdfReader(BytesIO(data), strict=True)
+    except PyPdfError as exc:
+        raise ValueError("invalid or unreadable PDF") from exc
+    if reader.is_encrypted:
+        raise ValueError("encrypted PDFs are not supported")
+    if len(reader.pages) > 250:
+        raise ValueError("PDF exceeds the 250-page extraction limit")
+    parts = []
+    char_count = 0
+    for page in reader.pages:
+        text = page.extract_text() or ""
+        char_count += len(text)
+        if char_count > MAX_INPUT_CHARS:
+            raise ValueError("extracted PDF text exceeds the 10 MB limit")
+        parts.append(text)
+    text = "\n".join(parts)
+    if not text.strip():
+        raise ValueError("PDF has no extractable text; scanned PDFs require OCR")
+    return text
 
 
 def _extract_docx(data: bytes) -> str:
     with zipfile.ZipFile(BytesIO(data)) as archive:
-        xml = archive.read("word/document.xml")
+        info = archive.getinfo("word/document.xml")
+        if info.file_size > MAX_INPUT_CHARS:
+            raise ValueError("DOCX document XML exceeds the 10 MB limit")
+        xml = archive.read(info)
     root = ET.fromstring(xml)
     ns = {"w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main"}
     paragraphs = []
@@ -94,29 +126,48 @@ def _extract_docx(data: bytes) -> str:
 
 def _extract_epub(data: bytes) -> str:
     parts: list[str] = []
+    total_size = 0
     with zipfile.ZipFile(BytesIO(data)) as archive:
-        for info in archive.infolist():
+        infos = archive.infolist()
+        if len(infos) > MAX_ARCHIVE_ENTRIES:
+            raise ValueError("EPUB contains too many archive entries")
+        for info in infos:
             suffix = PurePosixPath(info.filename).suffix.casefold()
             if suffix in {".xhtml", ".html", ".htm"}:
+                total_size += info.file_size
+                if total_size > MAX_INPUT_CHARS:
+                    raise ValueError("EPUB text exceeds the 10 MB limit")
                 parser = _HTMLText()
                 parser.feed(archive.read(info).decode('utf-8', errors='replace'))
                 parts.append(parser.text())
     return "\n".join(parts)
 
 
-def _ingest_zip(data: bytes, display_name: str) -> tuple[str, list[IngestedFile]]:
+def _ingest_zip(
+    data: bytes,
+    display_name: str,
+    *,
+    depth: int = 0,
+    budget: _ZipBudget | None = None,
+) -> tuple[str, list[IngestedFile]]:
+    if depth >= MAX_ARCHIVE_DEPTH:
+        raise ValueError("archive nesting exceeds the supported depth")
+    budget = budget or _ZipBudget()
     texts: list[str] = []
     inventory: list[IngestedFile] = []
-    total_uncompressed = 0
     with zipfile.ZipFile(BytesIO(data)) as archive:
-        for info in archive.infolist():
+        infos = archive.infolist()
+        budget.entries += len(infos)
+        if budget.entries > MAX_ARCHIVE_ENTRIES:
+            raise ValueError("archive contains too many files")
+        for info in infos:
             if info.is_dir():
                 continue
             safe = PurePosixPath(info.filename.replace("\\", "/"))
             if safe.is_absolute() or ".." in safe.parts:
                 raise ValueError("archive contains an unsafe path")
-            total_uncompressed += info.file_size
-            if total_uncompressed > MAX_INPUT_CHARS:
+            budget.uncompressed_bytes += info.file_size
+            if budget.uncompressed_bytes > MAX_INPUT_CHARS:
                 raise ValueError("archive uncompressed content exceeds the 10 MB limit")
             kind = _kind(info.filename)
             if kind == "media":
@@ -127,7 +178,9 @@ def _ingest_zip(data: bytes, display_name: str) -> tuple[str, list[IngestedFile]
                 continue
             content = archive.read(info)
             if kind == "archive":
-                nested_text, nested_inventory = _ingest_zip(content, info.filename)
+                nested_text, nested_inventory = _ingest_zip(
+                    content, info.filename, depth=depth + 1, budget=budget
+                )
                 texts.append(nested_text)
                 inventory.extend(nested_inventory)
             else:
@@ -173,7 +226,12 @@ def ingest_file(filename: str, data: bytes) -> dict[str, Any]:
             "warning": "Media is inventoried only; no image/video interpretation is performed.",
         }
     if kind == "archive":
-        text, inventory = _ingest_zip(data, filename)
+        try:
+            text, inventory = _ingest_zip(data, filename)
+        except (zipfile.BadZipFile, KeyError, ET.ParseError, RuntimeError, OSError, EOFError, zlib.error) as exc:
+            raise ValueError("invalid or unreadable archive") from exc
+        if len(text) > MAX_INPUT_CHARS:
+            raise ValueError("extracted text exceeds the 10 MB limit")
         files = [item.as_dict() for item in inventory]
         return {
             "filename": safe_filename,
@@ -182,7 +240,10 @@ def ingest_file(filename: str, data: bytes) -> dict[str, Any]:
             "media_files": sum(item.kind == "media" for item in inventory),
             "warning": "Media is inventoried only; no image/video interpretation is performed.",
         }
-    text = _extract_by_name(filename, data)
+    try:
+        text = _extract_by_name(filename, data)
+    except (zipfile.BadZipFile, KeyError, ET.ParseError, RuntimeError, OSError, EOFError, zlib.error) as exc:
+        raise ValueError("invalid or unreadable document container") from exc
     if len(text) > MAX_INPUT_CHARS:
         raise ValueError("extracted text exceeds the 10 MB limit")
     return {

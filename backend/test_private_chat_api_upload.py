@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.main import app
+from backend import private_chat_api
 
 TOKEN = "private-chat-test-token-12345678901234567890"
 
@@ -41,3 +42,23 @@ def test_private_chat_upload_endpoint_inventories_media_in_zip(client):
     )
     assert response.status_code == 200
     assert response.json()["file"]["media_files"] == 1
+
+
+def test_private_chat_upload_stream_enforces_size_limit(client, monkeypatch):
+    monkeypatch.setattr(private_chat_api, "MAX_INPUT_CHARS", 8)
+    response = client.post(
+        "/api/v1/private-chat/upload",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        files={"file": ("large.txt", b"123456789", "text/plain")},
+    )
+    assert response.status_code == 413
+    assert "upload limit" in response.json()["detail"]
+
+
+def test_private_chat_upload_rejects_invalid_top_terms(client):
+    response = client.post(
+        "/api/v1/private-chat/upload?top_terms=101",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        files={"file": ("chat.txt", b"21/05/19, 10:07 pm - Ami: OYO", "text/plain")},
+    )
+    assert response.status_code == 422

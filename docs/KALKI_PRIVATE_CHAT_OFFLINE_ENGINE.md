@@ -15,6 +15,10 @@
 
 A local VLM can OCR a photographed chat screen. Pass the resulting text to `analyze_export`; the OCR image itself is not uploaded by KALKI. The VLM output should preserve the image id and page/frame metadata outside the message text so evidence remains traceable.
 
+## Upload and archive bounds
+
+The upload endpoint reads in bounded chunks and rejects files over 10 MB before parsing. ZIP input is limited to four nested archive levels, 2,000 aggregate entries, and 10 MB of declared uncompressed data. PDF extraction is limited to 250 pages and 10 MB of extracted text; encrypted, scanned, malformed, or empty PDFs fail with a validation error. ZIP paths are validated and media files are inventoried only; their bytes are not interpreted or sent to an external service.
+
 ## Integration
 
 The authenticated FastAPI route is `/api/v1/private-chat/analyze`. The same function is exposed through the local stdio MCP server as `analyze_private_chat`. Any model call remains an optional operator-side OCR step; the core evidence engine remains offline and deterministic.

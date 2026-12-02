@@ -2,6 +2,7 @@ import io
 import zipfile
 
 from private_chat_ingestion import ingest_file
+import private_chat_ingestion as ingestion
 
 
 def test_ingests_text_document():
@@ -52,3 +53,42 @@ def test_rejects_archive_path_traversal():
         assert "unsafe path" in str(exc)
     else:
         raise AssertionError("unsafe archive path was accepted")
+
+
+def test_rejects_excessive_archive_nesting():
+    payload = b"leaf"
+    for index in range(6):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as archive:
+            archive.writestr(f"level-{index}.zip" if index else "leaf.txt", payload)
+        payload = buf.getvalue()
+    try:
+        ingest_file("nested.zip", payload)
+    except ValueError as exc:
+        assert "nesting" in str(exc)
+    else:
+        raise AssertionError("excessively nested archive was accepted")
+
+
+def test_rejects_archives_with_too_many_entries(monkeypatch):
+    monkeypatch.setattr(ingestion, "MAX_ARCHIVE_ENTRIES", 1)
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        archive.writestr("one.txt", "one")
+        archive.writestr("two.txt", "two")
+    try:
+        ingest_file("many.zip", buf.getvalue())
+    except ValueError as exc:
+        assert "too many files" in str(exc)
+    else:
+        raise AssertionError("archive entry limit was not enforced")
+
+
+def test_invalid_document_containers_return_controlled_validation_error():
+    for name in ("broken.pdf", "broken.docx", "broken.epub"):
+        try:
+            ingest_file(name, b"not a document")
+        except ValueError as exc:
+            assert "invalid or unreadable" in str(exc) or "PDF" in str(exc)
+        else:
+            raise AssertionError(f"invalid document was accepted: {name}")

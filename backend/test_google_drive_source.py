@@ -1,3 +1,5 @@
+import base64
+
 import httpx
 import pytest
 
@@ -82,7 +84,7 @@ def test_source_removes_prior_extraction_when_file_changes_to_unsupported_mime()
                 "newStartPageToken": "start-2",
                 "changes": [{"fileId": "pdf-1", "file": {"id": "pdf-1"}}],
             })
-        return httpx.Response(200, json={"id": "pdf-1", "mimeType": "application/pdf"})
+        return httpx.Response(200, json={"id": "pdf-1", "mimeType": "application/vnd.ms-excel"})
 
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         source = GoogleDriveSource(lambda: "token", client=client)
@@ -102,6 +104,48 @@ def test_source_rejects_exports_larger_than_configured_limit():
         source = GoogleDriveSource(lambda: "token", client=client, max_bytes=4)
         with pytest.raises(ValueError, match="exceeds"):
             source._extract("text-1", "text/plain")
+
+
+def test_source_extracts_text_from_pdf_files():
+    pdf_bytes = base64.b64decode(
+        "JVBERi0xLjMKJZOMi54gUmVwb3J0TGFiIEdlbmVyYXRlZCBQREYgZG9jdW1lbnQgKG9wZW5zb3VyY2UpCjEgMCBvYmoKPDwKL0YxIDIg"
+        "MCBSCj4+CmVuZG9iagoyIDAgb2JqCjw8Ci9CYXNlRm9udCAvSGVsdmV0aWNhIC9FbmNvZGluZyAvV2luQW5zaUVuY29kaW5nIC9OYW1l"
+        "IC9GMSAvU3VidHlwZSAvVHlwZTEgL1R5cGUgL0ZvbnQKPj4KZW5kb2JqCjMgMCBvYmoKPDwKL0NvbnRlbnRzIDcgMCBSIC9NZWRpYUJv"
+        "eCBbIDAgMCAyMDAgMjAwIF0gL1BhcmVudCA2IDAgUiAvUmVzb3VyY2VzIDw8Ci9Gb250IDEgMCBSIC9Qcm9jU2V0IFsgL1BERiAvVGV4"
+        "dCAvSW1hZ2VCIC9JbWFnZUMgL0ltYWdlSSBdCj4+IC9Sb3RhdGUgMCAvVHJhbnMgPDwKCj4+IAogIC9UeXBlIC9QYWdlCj4+CmVuZG9i"
+        "ago0IDAgb2JqCjw8Ci9QYWdlTW9kZSAvVXNlTm9uZSAvUGFnZXMgNiAwIFIgL1R5cGUgL0NhdGFsb2cKPj4KZW5kb2JqCjUgMCBvYmoK"
+        "PDwKL0F1dGhvciAoYW5vbnltb3VzKSAvQ3JlYXRpb25EYXRlIChEOjIwMjYxMjAyMTYxMzMxKzA1JzAwJykgL0NyZWF0b3IgKGFub255"
+        "bW91cykgL0tleXdvcmRzICgpIC9Nb2REYXRlIChEOjIwMjYxMjAyMTYxMzMxKzA1JzAwJykgL1Byb2R1Y2VyIChSZXBvcnRMYWIgUERG"
+        "IExpYnJhcnkgLSBcKG9wZW5zb3VyY2VcKSkgCiAgL1N1YmplY3QgKHVuc3BlY2lmaWVkKSAvVGl0bGUgKHVudGl0bGVkKSAvVHJhcHBl"
+        "ZCAvRmFsc2UKPj4KZW5kb2JqCjYgMCBvYmoKPDwKL0NvdW50IDEgL0tpZHMgWyAzIDAgUiBdIC9UeXBlIC9QYWdlcwo+PgplbmRvYmoK"
+        "NyAwIG9iago8PAovRmlsdGVyIFsgL0FTQ0lJODVEZWNvZGUgL0ZsYXRlRGVjb2RlIF0gL0xlbmd0aCAxMTAKPj4Kc3RyZWFtCkdhcFFo"
+        "MEU9RiwwVVxIM1RccE5ZVF5RS2s/dGM+SVAsO1cjVTFeMjNpaFBFTV8/Q1c0S0lTaFwmZEFPSStoN3B1aE1zZVZTZEdLTkRAM0BTUjQ1"
+        "K1xhZjFeOSteIy1xPXMsQyg+UUJkbCdWdH4+ZW5kc3RyZWFtCmVuZG9iagp4cmVmCjAgOAowMDAwMDAwMDAwIDY1NTM1IGYgCjAwMDAw"
+        "MDAwNjEgMDAwMDAgbiAKMDAwMDAwMDA5MiAwMDAwMCBuIAowMDAwMDAwMTk5IDAwMDAwIG4gCjAwMDAwMDAzOTIgMDAwMDAgbiAKMDAw"
+        "MDAwMDQ2MCAwMDAwMCBuIAowMDAwMDAwNzIxIDAwMDAwIG4gCjAwMDAwMDA3ODAgMDAwMDAgbiAKdHJhaWxlcgo8PAovSUQgCls8YWFi"
+        "NWQzNTY5NTcyZWViYmY0YTVhNTkzZjg1YjM3Mjg+PGFhYjVkMzU2OTU3MmVlYmJmNGE1YTU5M2Y4NWIzNzI4Pl0KJSBSZXBvcnRMYWIg"
+        "Z2VuZXJhdGVkIFBERiBkb2N1bWVudCAtLSBkaWdlc3QgKG9wZW5zb3VyY2UpCgovSW5mbyA1IDAgUgovUm9vdCA0IDAgUgovU2l6ZSA4"
+        "Cj4+CnN0YXJ0eHJlZgo5ODAKJSVFT0YK"
+    )
+
+    def handler(request):
+        if request.url.path.endswith("/files/pdf-1"):
+            if request.url.params.get("alt") == "media":
+                return httpx.Response(200, content=pdf_bytes)
+            return httpx.Response(200, json={
+                "id": "pdf-1", "name": "plan.pdf", "mimeType": GoogleDriveSource.PDF_MIME,
+            })
+        raise AssertionError(f"Unexpected Drive request: {request.url}")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        source = GoogleDriveSource(lambda: "token", client=client)
+        change = source._change_from_file({
+            "id": "pdf-1", "name": "plan.pdf", "mimeType": GoogleDriveSource.PDF_MIME,
+        }, skip_unsupported=False)
+
+    assert change is not None
+    assert change.content == "KALKI PDF evidence"
+    assert change.metadata["artifact_type"] == GoogleDriveSource.PDF_MIME
 
 
 def test_drive_http_snapshot_flows_through_indexer_into_namespace_search(tmp_path):

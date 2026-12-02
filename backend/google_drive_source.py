@@ -5,10 +5,12 @@ stay outside the indexer. Only Google Docs and plain text files are ingested.
 """
 from __future__ import annotations
 
+from io import BytesIO
 from typing import Any, Callable
 from urllib.parse import quote
 
 import httpx
+from pypdf import PdfReader
 
 try:
     from .drive_indexer import DriveChange
@@ -19,6 +21,7 @@ except ImportError:
 class GoogleDriveSource:
     API = "https://www.googleapis.com/drive/v3"
     DOC_MIME = "application/vnd.google-apps.document"
+    PDF_MIME = "application/pdf"
     TEXT_MIMES = {"text/plain", "text/markdown"}
 
     def __init__(
@@ -68,10 +71,25 @@ class GoogleDriveSource:
                 f"{self.API}/files/{quote(file_id, safe='')}",
                 params={"alt": "media"},
             )
+        elif mime_type == self.PDF_MIME:
+            response = self._request(
+                f"{self.API}/files/{quote(file_id, safe='')}",
+                params={"alt": "media"},
+            )
         else:
             raise ValueError(f"Unsupported Google Drive MIME type: {mime_type}")
         if len(response.content) > self._max_bytes:
             raise ValueError(f"Google Drive text export exceeds {_format_bytes(self._max_bytes)}.")
+        if mime_type == self.PDF_MIME:
+            reader = PdfReader(BytesIO(response.content), strict=True)
+            if reader.is_encrypted:
+                raise ValueError("Encrypted PDFs are not supported by Drive text extraction.")
+            if len(reader.pages) > 250:
+                raise ValueError("PDF exceeds the 250-page extraction limit.")
+            text = "\n".join(page.extract_text() or "" for page in reader.pages).strip()
+            if not text:
+                raise ValueError("PDF has no extractable text; scanned PDFs require OCR.")
+            return text
         return response.content.decode("utf-8-sig")
 
     def _change_from_file(self, metadata: dict[str, Any], *, skip_unsupported: bool) -> DriveChange | None:
@@ -82,7 +100,7 @@ class GoogleDriveSource:
         if mime_type == "application/vnd.google-apps.folder":
             return None
         uri = metadata.get("webViewLink") or f"https://drive.google.com/open?id={quote(file_id)}"
-        supported = mime_type == self.DOC_MIME or mime_type in self.TEXT_MIMES
+        supported = mime_type in {self.DOC_MIME, self.PDF_MIME} or mime_type in self.TEXT_MIMES
         if not supported:
             return None if skip_unsupported else DriveChange(file_id, uri, deleted=True)
         name = metadata.get("name", file_id)
