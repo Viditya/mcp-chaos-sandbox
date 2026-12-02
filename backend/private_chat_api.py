@@ -5,10 +5,12 @@ from fastapi import APIRouter, Depends, File, UploadFile
 from pydantic import BaseModel, Field
 try:
     from .auth import require_bearer_token
-    from .private_chat_engine import MAX_INPUT_CHARS, analyze_export, redact_text\n    from .private_chat_ingestion import ingest_file
+    from .private_chat_engine import MAX_INPUT_CHARS, analyze_export, redact_text
+    from .private_chat_ingestion import ingest_file
 except ImportError:
     from auth import require_bearer_token
-    from private_chat_engine import MAX_INPUT_CHARS, analyze_export, redact_text\n    from private_chat_ingestion import ingest_file
+    from private_chat_engine import MAX_INPUT_CHARS, analyze_export, redact_text
+    from private_chat_ingestion import ingest_file
 router = APIRouter(prefix="/api/v1/private-chat", tags=["private-chat"])
 class ChatAnalysisRequest(BaseModel):
     text: str = Field(min_length=1, max_length=MAX_INPUT_CHARS)
