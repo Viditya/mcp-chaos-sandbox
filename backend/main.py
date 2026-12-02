@@ -1,5 +1,5 @@
 ﻿"""
-main.py — FastAPI + FastMCP ASGI Application with Combined Lifespan, JWT Security Gateway,
+main.py — FastAPI + FastMCP ASGI Application with Combined Lifespan, bearer-token security gateway,
 SSE Telemetry Stream, and Stage-Level Aggregator Ground-Truth Verification.
 """
 
@@ -12,8 +12,7 @@ import os
 from pathlib import Path
 from typing import AsyncGenerator, Dict, Any, List
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Security
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 import httpx
 
@@ -23,6 +22,7 @@ load_dotenv(dotenv_path=env_path)
 
 
 try:  # Supports both ``uvicorn backend.main:app`` and tests importing from backend/.
+    from .auth import require_bearer_token
     from .schemas import (
         AggregatorVerificationReport,
         ChaosConfig,
@@ -42,6 +42,7 @@ try:  # Supports both ``uvicorn backend.main:app`` and tests importing from back
     from .memory_api import router as memory_router
     from .memory_os import IdempotencyConflict, IdempotencyInProgress
 except ImportError:  # pragma: no cover - exercised by the legacy direct-module test layout.
+    from auth import require_bearer_token
     from schemas import (
         AggregatorVerificationReport,
         ChaosConfig,
@@ -58,22 +59,7 @@ except ImportError:  # pragma: no cover - exercised by the legacy direct-module 
     from memory_os import IdempotencyConflict, IdempotencyInProgress
 
 
-security_scheme = HTTPBearer(auto_error=True)
 gatekeeper = System1Gatekeeper(confidence_threshold=0.70, max_failures=2)
-
-
-
-
-def verify_jwt_token(
-    credentials: HTTPAuthorizationCredentials = Depends(security_scheme),
-) -> str:
-    """
-    Validates Bearer token before requests reach the MCP transport or chaos runner.
-    """
-    token = credentials.credentials
-    if not token or len(token) < 8:
-        raise HTTPException(status_code=401, detail="Invalid or missing sandbox bearer token.")
-    return token
 
 
 
@@ -177,7 +163,7 @@ async def health_check() -> Dict[str, Any]:
 @app.post("/api/v1/mcp/register-tool")
 async def register_mcp_tool(
     contract: ToolMetadataContract,
-    _token: str = Depends(verify_jwt_token),
+    _token: str = Depends(require_bearer_token),
 ) -> Dict[str, Any]:
     """
     Pre-registration security gate mitigating MCP-38 Tool Description Poisoning.
@@ -194,7 +180,7 @@ async def register_mcp_tool(
 @app.post("/api/v1/chaos/execute", response_model=TelemetryEvent)
 async def execute_sandbox_task(
     request: SandboxTaskRequest,
-    _token: str = Depends(verify_jwt_token),
+    _token: str = Depends(require_bearer_token),
 ) -> TelemetryEvent:
     """
     Executes a single MCP tool call through the System-1 Gatekeeper and AgentChaos Harness.
@@ -321,7 +307,7 @@ async def verify_aggregator_stage(
     worker_outputs: List[float],
     aggregator_reported_sum: float,
     fault_triggered_in_run: bool = True,
-    _token: str = Depends(verify_jwt_token),
+    _token: str = Depends(require_bearer_token),
 ) -> AggregatorVerificationReport:
     """
     Stage-level output verifier that protects the multi-agent hierarchy against

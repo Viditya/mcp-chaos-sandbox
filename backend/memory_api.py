@@ -7,13 +7,16 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
-from memory_os import IdempotencyConflict, RevisionConflict, SQLiteMemory
+try:
+    from .auth import require_bearer_token
+    from .memory_os import IdempotencyConflict, RevisionConflict, SQLiteMemory
+except ImportError:
+    from auth import require_bearer_token
+    from memory_os import IdempotencyConflict, RevisionConflict, SQLiteMemory
 
 router = APIRouter(prefix="/api/v1/memory", tags=["memory-os"])
-bearer = HTTPBearer(auto_error=True)
 
 
 class PinnedWrite(BaseModel):
@@ -41,11 +44,6 @@ class GraphMemorySearch(BaseModel):
     limit: int = Field(default=5, ge=1, le=50)
 
 
-def _require_bearer(credentials: HTTPAuthorizationCredentials = Depends(bearer)) -> None:
-    if len(credentials.credentials) < 8:
-        raise HTTPException(status_code=401, detail="Invalid or missing sandbox bearer token.")
-
-
 def _memory(request: Request) -> SQLiteMemory:
     store = getattr(request.app.state, "memory_sqlite", None)
     if store is None:
@@ -63,7 +61,7 @@ def _idempotency_key(value: str | None = Header(default=None, alias="Idempotency
     return value
 
 
-@router.put("/pinned", status_code=200, dependencies=[Depends(_require_bearer)])
+@router.put("/pinned", status_code=200, dependencies=[Depends(require_bearer_token)])
 def write_pinned(
     payload: PinnedWrite,
     memory: SQLiteMemory = Depends(_memory),
@@ -78,14 +76,14 @@ def write_pinned(
     return {**item.__dict__, "replayed": replayed}
 
 
-@router.get("/pinned", dependencies=[Depends(_require_bearer)])
+@router.get("/pinned", dependencies=[Depends(require_bearer_token)])
 def list_pinned(limit: int = 100, memory: SQLiteMemory = Depends(_memory)) -> list[dict[str, Any]]:
     if not 1 <= limit <= 500:
         raise HTTPException(status_code=422, detail="limit must be between 1 and 500.")
     return [item.__dict__ for item in memory.list_pinned(limit)]
 
 
-@router.get("/pinned/{key}", dependencies=[Depends(_require_bearer)])
+@router.get("/pinned/{key}", dependencies=[Depends(require_bearer_token)])
 def get_pinned(key: str, memory: SQLiteMemory = Depends(_memory)) -> dict[str, Any]:
     item = memory.get_pinned(key)
     if item is None:
@@ -93,7 +91,7 @@ def get_pinned(key: str, memory: SQLiteMemory = Depends(_memory)) -> dict[str, A
     return item.__dict__
 
 
-@router.put("/summary", status_code=200, dependencies=[Depends(_require_bearer)])
+@router.put("/summary", status_code=200, dependencies=[Depends(require_bearer_token)])
 def write_summary(
     payload: SummaryWrite,
     memory: SQLiteMemory = Depends(_memory),
@@ -113,7 +111,7 @@ def write_summary(
     return {**item.__dict__, "replayed": replayed}
 
 
-@router.get("/summary/{scope}", dependencies=[Depends(_require_bearer)])
+@router.get("/summary/{scope}", dependencies=[Depends(require_bearer_token)])
 def get_summary(scope: str, memory: SQLiteMemory = Depends(_memory)) -> dict[str, Any]:
     item = memory.get_summary(scope)
     if item is None:
@@ -121,7 +119,7 @@ def get_summary(scope: str, memory: SQLiteMemory = Depends(_memory)) -> dict[str
     return item.__dict__
 
 
-@router.put("/graph", status_code=202, dependencies=[Depends(_require_bearer)])
+@router.put("/graph", status_code=202, dependencies=[Depends(require_bearer_token)])
 def write_graph_memory(payload: GraphMemoryWrite, request: Request) -> dict[str, Any]:
     graph = getattr(request.app.state, "memory_graph", None)
     if graph is None:
@@ -140,7 +138,7 @@ def write_graph_memory(payload: GraphMemoryWrite, request: Request) -> dict[str,
     return {"stored": True, "memory_id": payload.memory_id}
 
 
-@router.post("/graph/search", dependencies=[Depends(_require_bearer)])
+@router.post("/graph/search", dependencies=[Depends(require_bearer_token)])
 def search_graph_memory(payload: GraphMemorySearch, request: Request) -> list[dict[str, Any]]:
     graph = getattr(request.app.state, "memory_graph", None)
     if graph is None:
