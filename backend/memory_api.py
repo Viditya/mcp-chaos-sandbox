@@ -58,6 +58,7 @@ class DocumentIndexWrite(BaseModel):
     document_id: str = Field(min_length=1, max_length=256)
     source_uri: str = Field(min_length=1, max_length=2048)
     content: str = Field(min_length=1, max_length=100_000)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class DocumentSearch(BaseModel):
@@ -88,7 +89,7 @@ def _knowledge(request: Request) -> LocalKnowledgeIndex:
 @router.put("/documents", dependencies=[Depends(require_bearer_token)])
 def index_document(payload: DocumentIndexWrite, index: LocalKnowledgeIndex = Depends(_knowledge)) -> dict[str, Any]:
     try:
-        return index.index(payload.document_id, payload.source_uri, payload.content)
+        return index.index(payload.document_id, payload.source_uri, payload.content, payload.metadata)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

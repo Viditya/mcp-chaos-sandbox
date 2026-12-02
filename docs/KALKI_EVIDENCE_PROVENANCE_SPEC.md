@@ -1,0 +1,32 @@
+# KALKI Evidence Provenance Contract
+
+Status: Phase 2 specification; no Drive credentials or private source content are stored in this repository.
+
+## Goal
+
+Make local evidence search preserve the source and epistemic status needed by KALKI's research and story pipelines. The local index remains an evidence store, not a trust or truth engine.
+
+## Required metadata
+
+- Stable document ID and source URI
+- Service-computed SHA-256 over the indexed text
+- Source system, artifact type, source title, Drive path, and source modification time when known
+- Claim class: `FACT`, `SOURCE_REPORTED`, `TRADITIONAL_COMMENTARY`, `GURUDEVA_PARALLEL`, `INTERPRETATION`, `SCIENCE`, or `OPEN`
+- Rights state: `original`, `licensed`, `citation_only`, `unknown`, or `restricted`
+- Optional confidence in [0, 1], kept distinct from claim class
+
+Missing or unknown metadata must remain explicitly unknown; indexing must not infer that a claim is verified. The values describe the source record and do not establish factual truth or legal permission.
+
+## Retrieval boundary
+
+- FastAPI and MCP use the same validation and persistence implementation.
+- The index hashes content and metadata independently; source edits are transactional, repeated identical records are no-ops, and content changes update FTS atomically.
+- Retrieved text is returned inside an XML-escaped `<retrieved_doc>` envelope with source ID, URI, hash, and claim class. Consumers must still treat the entire envelope as untrusted data.
+- This phase defines the catalog and retrieval contract. It does not implement Google OAuth, Drive crawling, embedding generation, or automatic fact verification.
+
+## Acceptance
+
+- Legacy SQLite databases migrate in place without dropping indexed documents.
+- API and MCP reject unknown metadata keys and invalid class, rights, confidence, and date values.
+- Search returns persisted metadata, source hash, and escaped evidence envelope.
+- Tests cover metadata migration, metadata-only changes, content changes, bounds, and FastAPI/MCP parity.
