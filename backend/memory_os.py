@@ -48,6 +48,10 @@ class GraphMemory(Protocol):
     def search(self, *, vector: Sequence[float], limit: int = 5) -> list[dict[str, Any]]: ...
 
 
+class GraphMemoryUnavailable(RuntimeError):
+    """Raised when a caller requests semantic recall without a graph store."""
+
+
 class SQLiteMemory:
     """Implements the pinned-state and rolling-summary tiers in one database."""
 
@@ -383,3 +387,41 @@ class QdrantGraphMemory:
             if len(results) >= limit:
                 break
         return results
+
+
+class MemoryCoordinator:
+    """Assembles a bounded agent context from all configured memory tiers."""
+
+    def __init__(self, sqlite: SQLiteMemory, graph: GraphMemory | None = None) -> None:
+        self.sqlite = sqlite
+        self.graph = graph
+
+    def recall(
+        self,
+        *,
+        scope: str,
+        query_vector: Sequence[float] | None = None,
+        limit: int = 5,
+        pinned_limit: int = 100,
+    ) -> dict[str, Any]:
+        if not 1 <= limit <= 50:
+            raise ValueError("limit must be between 1 and 50.")
+        if not 1 <= pinned_limit <= 500:
+            raise ValueError("pinned_limit must be between 1 and 500.")
+        pinned = self.sqlite.list_pinned(limit=pinned_limit)
+        summary = self.sqlite.get_summary(scope)
+        if query_vector is None:
+            graph_memories: list[dict[str, Any]] = []
+            graph_status = "not_requested"
+        else:
+            if self.graph is None:
+                raise GraphMemoryUnavailable("Qdrant graph memory is not configured.")
+            graph_memories = self.graph.search(vector=query_vector, limit=limit)
+            graph_status = "searched"
+        return {
+            "scope": scope,
+            "pinned_state": [item.__dict__ for item in pinned],
+            "rolling_summary": None if summary is None else summary.__dict__,
+            "graph_memories": graph_memories,
+            "graph_status": graph_status,
+        }

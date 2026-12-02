@@ -7,8 +7,9 @@ from fastapi.testclient import TestClient
 from qdrant_client import QdrantClient
 
 from main import app
+import memory_mcp
 from memory_mcp import mcp
-from memory_os import QdrantGraphMemory, SQLiteMemory
+from memory_os import MemoryCoordinator, QdrantGraphMemory, SQLiteMemory
 
 
 AUTH = {"Authorization": "Bearer integration-test-token-only-1234567890"}
@@ -112,6 +113,43 @@ def test_graph_memory_api_contract_round_trips_through_qdrant(client) -> None:
     assert results.json()[0]["id"] == "api-memory-1"
 
 
+def test_recall_assembles_all_three_memory_tiers(client) -> None:
+    pinned = client.put(
+        "/api/v1/memory/pinned",
+        json={"key": "project.name", "value": "KALKI"},
+        headers={**AUTH, "Idempotency-Key": "recall-pin-request-001"},
+    )
+    summary = client.put(
+        "/api/v1/memory/summary",
+        json={"scope": "project-kalki", "summary": "Build a governed Super-Agent OS."},
+        headers={**AUTH, "Idempotency-Key": "recall-summary-request-01"},
+    )
+    graph = client.put(
+        "/api/v1/memory/graph",
+        json={
+            "memory_id": "recall-graph-1",
+            "text": "Memory tiers share a context assembly contract.",
+            "vector": [1.0, 0.0, 0.0],
+            "entities": ["KALKI", "Memory OS"],
+        },
+        headers=AUTH,
+    )
+    recalled = client.post(
+        "/api/v1/memory/recall",
+        json={"scope": "project-kalki", "query_vector": [1.0, 0.0, 0.0]},
+        headers=AUTH,
+    )
+
+    assert pinned.status_code == summary.status_code == 200
+    assert graph.status_code == 202
+    assert recalled.status_code == 200
+    context = recalled.json()
+    assert context["pinned_state"][0]["value"] == "KALKI"
+    assert context["rolling_summary"]["summary"] == "Build a governed Super-Agent OS."
+    assert context["graph_memories"][0]["id"] == "recall-graph-1"
+    assert context["graph_status"] == "searched"
+
+
 def test_sqlite_pinned_and_summary_survive_new_service_instance(tmp_path) -> None:
     path = tmp_path / "restart.db"
     first = SQLiteMemory(path)
@@ -131,10 +169,26 @@ def test_mcp_server_registers_memory_tools() -> None:
     assert names == {
         "pin_memory",
         "read_pinned_memory",
+        "recall_memory",
         "update_rolling_summary",
         "write_graph_memory",
         "search_graph_memory",
     }
+
+
+def test_mcp_recall_tool_assembles_pinned_and_rolling_tiers(tmp_path, monkeypatch) -> None:
+    store = SQLiteMemory(tmp_path / "mcp-memory.db")
+    monkeypatch.setattr(memory_mcp, "memory", store)
+    monkeypatch.setattr(memory_mcp, "memory_os", MemoryCoordinator(store))
+    memory_mcp.pin_memory("project.name", "KALKI", "mcp-pin-request-0001")
+    memory_mcp.update_rolling_summary(
+        "project-kalki", "A governed Super-Agent OS.", "mcp-summary-request-01"
+    )
+
+    context = memory_mcp.recall_memory("project-kalki")
+    assert context["pinned_state"][0]["value"] == "KALKI"
+    assert context["rolling_summary"]["summary"] == "A governed Super-Agent OS."
+    assert context["graph_status"] == "not_requested"
 
 
 def test_qdrant_graph_tier_upserts_and_searches_relationship_payloads() -> None:
