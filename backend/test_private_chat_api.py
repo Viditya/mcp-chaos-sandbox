@@ -45,3 +45,17 @@ def test_private_chat_endpoint_rejects_empty_text(client):
         json={'text': ''},
     )
     assert response.status_code == 422
+
+def test_private_chat_endpoint_processes_sensitive_text_without_uncensored_inference(client):
+    response = client.post(
+        '/api/v1/private-chat/analyze',
+        headers={'Authorization': f'Bearer {TOKEN}'},
+        json={'text': '21/05/19, 10:07 pm - Ami: explicit NSFW marker'},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body['status'] == 'processed'
+    assert body['sensitivity']['sensitive_content_detected'] is True
+    assert body['sensitivity']['scope'] == 'visible_text_only'
+    assert body['api_calls'] == 0
+    assert body['inference_policy']['sexual_activity_inference'] is False
