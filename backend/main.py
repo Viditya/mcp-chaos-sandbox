@@ -12,8 +12,10 @@ import os
 from pathlib import Path
 from typing import AsyncGenerator, Dict, Any, List
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+
 import httpx
 
 # Load environment configuration from root .env if present
