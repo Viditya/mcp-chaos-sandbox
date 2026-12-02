@@ -62,7 +62,7 @@ def test_private_chat_endpoint_processes_sensitive_text_without_uncensored_infer
 
 
 def test_oversized_validation_does_not_echo_private_payload(client):
-    oversized = 'x' * 5_000_001
+    oversized = 'x' * 10_000_001
     response = client.post(
         '/api/v1/private-chat/analyze',
         headers={'Authorization': f'Bearer {TOKEN}'},
