@@ -15,9 +15,11 @@ from fastmcp import FastMCP
 try:
     from .memory_os import IdempotencyConflict, MemoryCoordinator, QdrantGraphMemory, RevisionConflict, SQLiteMemory
     from .knowledge_index import LocalKnowledgeIndex
+    from .private_chat_engine import analyze_export, redact_text
 except ImportError:  # Supports launching/testing with backend/ directly on sys.path.
     from memory_os import IdempotencyConflict, MemoryCoordinator, QdrantGraphMemory, RevisionConflict, SQLiteMemory
     from knowledge_index import LocalKnowledgeIndex
+    from private_chat_engine import analyze_export, redact_text
 
 
 def _database_path() -> str:
@@ -39,6 +41,19 @@ if os.getenv("QDRANT_URL"):
 memory_os = MemoryCoordinator(memory, graph)
 
 mcp = FastMCP("KALKI Memory OS")
+
+@mcp.tool()
+def analyze_private_chat(text: str, redact: bool = True, top_terms: int = 30) -> dict[str, Any]:
+    """Analyze OCR/exported private-chat text locally with provenance-preserving categories."""
+    if not 1 <= len(text) <= 250_000:
+        raise ValueError("text must be 1–250000 characters.")
+    if not 1 <= top_terms <= 100:
+        raise ValueError("top_terms must be between 1 and 100.")
+    source = redact_text(text) if redact else text
+    result = analyze_export(source, top_terms=top_terms)
+    result["redacted_before_analysis"] = redact
+    return result
+
 
 
 @mcp.tool()
