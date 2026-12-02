@@ -31,6 +31,7 @@ class LocalKnowledgeIndex:
                 db.execute("ALTER TABLE indexed_documents ADD COLUMN metadata_json TEXT NOT NULL DEFAULT '{}'")
             db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS indexed_documents_fts USING fts5(document_id UNINDEXED, content, tokenize='unicode61')")
             db.execute("INSERT INTO indexed_documents_fts(document_id,content) SELECT d.document_id,d.content FROM indexed_documents d WHERE NOT EXISTS (SELECT 1 FROM indexed_documents_fts f WHERE f.document_id=d.document_id)")
+            db.execute("CREATE TABLE IF NOT EXISTS knowledge_sync_state (source_name TEXT PRIMARY KEY, sync_token TEXT NOT NULL, updated_at REAL NOT NULL)")
 
     def _connect(self):
         db = sqlite3.connect(self.path, timeout=10)
@@ -93,6 +94,24 @@ class LocalKnowledgeIndex:
             db.execute("BEGIN IMMEDIATE")
             db.execute("DELETE FROM indexed_documents_fts WHERE document_id=?", (document_id,))
             return db.execute("DELETE FROM indexed_documents WHERE document_id=?", (document_id,)).rowcount > 0
+
+    def get_sync_token(self, source_name: str) -> str | None:
+        with self._connect() as db:
+            row = db.execute("SELECT sync_token FROM knowledge_sync_state WHERE source_name=?", (source_name,)).fetchone()
+        return None if row is None else row["sync_token"]
+
+    def save_sync_token(self, source_name: str, sync_token: str) -> None:
+        if not source_name or len(source_name) > 128 or not sync_token or len(sync_token) > 4096:
+            raise ValueError("source name and sync token must be non-empty and bounded.")
+        with self._connect() as db:
+            db.execute("INSERT INTO knowledge_sync_state(source_name,sync_token,updated_at) VALUES(?,?,?) ON CONFLICT(source_name) DO UPDATE SET sync_token=excluded.sync_token,updated_at=excluded.updated_at", (source_name, sync_token, time.time()))
+
+    def list_document_ids(self, *, source_system: str | None = None) -> list[str]:
+        with self._connect() as db:
+            rows = db.execute("SELECT document_id,metadata_json FROM indexed_documents ORDER BY document_id").fetchall()
+        if source_system is None:
+            return [row["document_id"] for row in rows]
+        return [row["document_id"] for row in rows if json.loads(row["metadata_json"]).get("source_system") == source_system]
 
     def search(self, query: str, limit: int = 5) -> list[dict[str, Any]]:
         if not query or len(query) > self.MAX_QUERY:
