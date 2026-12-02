@@ -1,0 +1,47 @@
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.main import app
+
+TOKEN = 'private-chat-test-token-12345678901234567890'
+
+@pytest.fixture
+def client(monkeypatch):
+    monkeypatch.setenv('SANDBOX_BEARER_TOKEN', TOKEN)
+    with TestClient(app) as test_client:
+        yield test_client
+
+def test_private_chat_endpoint_requires_bearer_token(client):
+    response = client.post('/api/v1/private-chat/analyze', json={'text': '21/05/19, 10:07 pm - Ami: OYO'})
+    assert response.status_code == 401
+
+def test_private_chat_endpoint_redacts_by_default(client):
+    response = client.post(
+        '/api/v1/private-chat/analyze',
+        headers={'Authorization': f'Bearer {TOKEN}'},
+        json={'text': '21/05/19, 10:07 pm - Ami: call 9650117110 OYO'},
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body['api_calls'] == 0
+    assert body['redacted_before_analysis'] is True
+    assert body['messages_parsed'] == 1
+    assert '9650117110' not in str(body)
+
+def test_private_chat_endpoint_can_preserve_text_when_explicitly_requested(client):
+    response = client.post(
+        '/api/v1/private-chat/analyze',
+        headers={'Authorization': f'Bearer {TOKEN}'},
+        json={'text': '21/05/19, 10:07 pm - Ami: call 9650117110', 'redact': False},
+    )
+    assert response.status_code == 200
+    assert response.json()['redacted_before_analysis'] is False
+    assert '9650117110' in str(response.json())
+
+def test_private_chat_endpoint_rejects_empty_text(client):
+    response = client.post(
+        '/api/v1/private-chat/analyze',
+        headers={'Authorization': f'Bearer {TOKEN}'},
+        json={'text': ''},
+    )
+    assert response.status_code == 422
