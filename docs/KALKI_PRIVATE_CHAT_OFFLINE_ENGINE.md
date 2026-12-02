@@ -25,3 +25,17 @@ The authenticated FastAPI route is `/api/v1/private-chat/analyze`. The same func
 from backend.private_chat_engine import analyze_export
 report = analyze_export(exported_text)
 ```
+
+## Resilience loop
+
+The engine normalizes Unicode, preserves multiline OCR/export continuations, and classifies
+visible sensitivity markers without stopping analysis. A sensitivity result is a bounded label
+(sensitive_text_marker) with a message count and visible_text_only scope. It does not describe
+intimate content, identify people, infer consent or sexual activity, or invent events.
+
+Malformed OCR lines are retained as continuations of the preceding message when possible. Input
+is bounded to 250,000 characters so local processing remains predictable. The API and MCP
+surfaces keep the same local deterministic contract and report api_calls: 0.
+
+This resilience is intentionally different from an uncensored inference bypass: the system can
+process sensitive text safely, but only reports what is visibly present in the supplied text.
