@@ -15,7 +15,10 @@ import zipfile
 from typing import Any
 import xml.etree.ElementTree as ET
 
-from .private_chat_engine import MAX_INPUT_CHARS
+try:
+    from .private_chat_engine import MAX_INPUT_CHARS
+except ImportError:
+    from private_chat_engine import MAX_INPUT_CHARS
 
 TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".json", ".log", ".srt", ".vtt"}
 MEDIA_EXTENSIONS = {
