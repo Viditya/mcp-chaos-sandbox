@@ -10,6 +10,7 @@ from main import app
 import memory_mcp
 from memory_mcp import mcp
 from memory_os import MemoryCoordinator, QdrantGraphMemory, SQLiteMemory
+from knowledge_index import LocalKnowledgeIndex
 
 
 AUTH = {"Authorization": "Bearer integration-test-token-only-1234567890"}
@@ -248,6 +249,23 @@ def test_document_index_http_contract_and_auth(client) -> None:
     assert found.json()[0]["document_id"] == "doc-1"
     assert found.json()[0]["content_hash"] == indexed.json()["content_hash"]
     assert found.json()[0]["source_uri"] == payload["source_uri"]
+
+
+def test_document_index_fastapi_and_mcp_share_contract_and_storage(client, monkeypatch) -> None:
+    shared_index = LocalKnowledgeIndex(client.app.state.memory_sqlite.database_path)
+    monkeypatch.setattr(memory_mcp, "knowledge", shared_index)
+    from_http = {"document_id": "http-source", "source_uri": "fixture://http", "content": "Shared SQLite FTS evidence from FastAPI"}
+    indexed = client.put("/api/v1/memory/documents", json=from_http, headers=AUTH)
+    assert indexed.status_code == 200
+    assert memory_mcp.search_documents("FastAPI evidence")[0]["content_hash"] == indexed.json()["content_hash"]
+
+    via_mcp = memory_mcp.index_document("mcp-source", "fixture://mcp", "Shared SQLite FTS evidence from stdio MCP")
+    http_results = client.post("/api/v1/memory/documents/search", json={"query": "stdio MCP"}, headers=AUTH)
+    assert http_results.status_code == 200
+    assert http_results.json()[0]["document_id"] == "mcp-source"
+    assert http_results.json()[0]["content_hash"] == via_mcp["content_hash"]
+    assert memory_mcp.delete_document("mcp-source")["deleted"] is True
+    assert client.post("/api/v1/memory/documents/search", json={"query": "stdio MCP"}, headers=AUTH).json() == []
 
 
 def test_pinned_proposal_requires_separate_approval_and_is_audited(client) -> None:
