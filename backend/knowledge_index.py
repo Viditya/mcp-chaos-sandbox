@@ -16,7 +16,7 @@ class LocalKnowledgeIndex:
     MAX_TEXT = 100_000
     MAX_QUERY = 2_000
     CLAIM_CLASSES = {"FACT", "SOURCE_REPORTED", "TRADITIONAL_COMMENTARY", "GURUDEVA_PARALLEL", "INTERPRETATION", "SCIENCE", "OPEN"}
-    RIGHTS_STATES = {"original", "licensed", "citation_only", "unknown", "restricted"}
+    RIGHTS_STATES = {"original", "licensed", "citation_only", "unknown", "unreviewed", "restricted"}
     METADATA_FIELDS = {"source_system", "artifact_type", "source_title", "drive_path", "source_created_at", "source_modified_at", "claim_class", "rights_status", "confidence", "namespace"}
     DEFAULT_NAMESPACE = "kalki_core"
 
