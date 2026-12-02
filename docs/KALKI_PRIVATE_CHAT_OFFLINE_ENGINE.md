@@ -17,7 +17,7 @@ A local VLM can OCR a photographed chat screen. Pass the resulting text to `anal
 
 ## Upload and archive bounds
 
-The upload endpoint reads in bounded chunks and rejects files over 10 MB before parsing. ZIP input is limited to four nested archive levels, 2,000 aggregate entries, and 10 MB of declared uncompressed data. PDF extraction is limited to 250 pages and 10 MB of extracted text; encrypted, scanned, malformed, or empty PDFs fail with a validation error. ZIP paths are validated and media files are inventoried only; their bytes are not interpreted or sent to an external service.
+The upload endpoint reads in bounded chunks and rejects files over 50 MB before parsing. ZIP input is limited to four nested archive levels, 2,000 aggregate entries, and 50 MB of declared uncompressed data. PDF extraction is limited to 1000 pages and 50 MB of extracted text; encrypted, scanned, malformed, or empty PDFs fail with a validation error. ZIP paths are validated and media files are inventoried only; their bytes are not interpreted or sent to an external service.
 
 ## Integration
 
