@@ -161,3 +161,40 @@ def test_sensitive_terms_are_visible_text_labels_only():
 def test_analysis_rejects_oversized_input_deterministically():
     with pytest.raises(ValueError):
         analyze_export('x' * 250001)
+
+
+def test_bracketed_exports_and_hyphen_dates_are_supported():
+    rows = parse_export('[02-01-19, 10:07 pm] - Ami: OYO')
+    assert len(rows) == 1
+    assert rows[0].date == '02/01/19'
+    assert rows[0].sender == 'Ami'
+
+
+def test_date_span_is_chronological_not_lexicographic():
+    report = analyze_export(
+        '10/12/19, 10:07 pm - Ami: hello\n'
+        '02/01/20, 10:08 pm - Ami: hello'
+    )
+    assert report['date_span'] == {'first': '10/12/19', 'last': '02/01/20'}
+
+
+def test_parse_quality_surfaces_ignored_preamble_lines():
+    report = analyze_export(
+        'Chat exported from WhatsApp\n'
+        '21/05/19, 10:07 pm - Ami: hello\n'
+        'OCR continuation'
+    )
+    assert report['parse_quality']['ignored_lines'] == 1
+    assert report['parse_quality']['continuation_lines'] == 1
+    assert report['parse_quality']['warning']
+
+
+def test_term_matching_avoids_embedded_word_false_positives():
+    report = analyze_export('21/05/19, 10:07 pm - Ami: phonebook')
+    assert report['category_counts'].get('contact_or_phone', 0) == 0
+
+
+def test_redaction_handles_spaced_indian_phone_numbers():
+    clean = redact_text('call +91 96501 17110')
+    assert '96501 17110' not in clean
+    assert '[PHONE_REDACTED]' in clean
