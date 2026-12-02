@@ -173,13 +173,15 @@ def _ingest_zip(
                 raise ValueError("archive uncompressed content exceeds the 10 MB limit")
             kind = _kind(info.filename)
             if kind == "media":
-                inventory.append(IngestedFile(info.filename, "media", size_bytes=info.file_size))
-                continue
-            if kind == "unsupported":
-                inventory.append(IngestedFile(info.filename, "unsupported", size_bytes=info.file_size))
-                continue
-            content = archive.read(info)
-            if kind == "archive":
+        return {
+            "filename": safe_filename,
+            "text": "",
+            "files": [IngestedFile(safe_filename, "media", size_bytes=len(data)).as_dict()],
+            "media_files": 1,
+            "warning": "Media is inventoried only; no image/video interpretation is performed.",
+            "text_source": "none",
+        }
+    if kind == "archive":
                 nested_text, nested_inventory = _ingest_zip(
                     content, info.filename, depth=depth + 1, budget=budget
                 )
@@ -241,6 +243,7 @@ def ingest_file(filename: str, data: bytes) -> dict[str, Any]:
             "files": files,
             "media_files": sum(item.kind == "media" for item in inventory),
             "warning": "Media is inventoried only; no image/video interpretation is performed.",
+            "text_source": "embedded_text_or_container",
         }
     try:
         text = _extract_by_name(filename, data)
@@ -254,4 +257,5 @@ def ingest_file(filename: str, data: bytes) -> dict[str, Any]:
         "files": [IngestedFile(safe_filename, kind, len(text), len(data)).as_dict()],
         "media_files": 0,
         "warning": None,
+        "text_source": "embedded_text",
     }
