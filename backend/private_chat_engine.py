@@ -11,7 +11,7 @@ import re
 import unicodedata
 from typing import Any, Iterable
 
-MAX_INPUT_CHARS = 10_000_000
+MAX_INPUT_CHARS = 50_000_000
 
 _MESSAGE_RE = re.compile(
     r"^\[?(?P<date>\d{1,2}[/-]\d{1,2}[/-]\d{2,4}),\s*"
