@@ -64,6 +64,7 @@ class DocumentIndexWrite(BaseModel):
 class DocumentSearch(BaseModel):
     query: str = Field(min_length=1, max_length=2000)
     limit: int = Field(default=5, ge=1, le=20)
+    namespace: str = Field(default="kalki_core", min_length=1, max_length=64, pattern=r"^[a-z0-9][a-z0-9._-]{0,63}$")
 
 
 def _memory(request: Request) -> SQLiteMemory:
@@ -102,7 +103,7 @@ def delete_document(document_id: str, index: LocalKnowledgeIndex = Depends(_know
 @router.post("/documents/search", dependencies=[Depends(require_bearer_token)])
 def search_documents(payload: DocumentSearch, index: LocalKnowledgeIndex = Depends(_knowledge)) -> list[dict[str, Any]]:
     try:
-        return index.search(payload.query, payload.limit)
+        return index.search(payload.query, payload.limit, payload.namespace)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

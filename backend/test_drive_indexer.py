@@ -31,14 +31,14 @@ def test_delta_sync_advances_checkpoint_after_idempotent_changes(tmp_path):
     assert first == {"changed": 1, "unchanged": 0, "deleted": 1, "checkpoint_advanced": True}
     assert second == {"changed": 0, "unchanged": 1, "deleted": 0, "checkpoint_advanced": False}
     assert source.received_tokens == [None, "token-1"]
-    assert index.get_sync_token("google_drive") == "token-1"
+    assert index.get_sync_token("google_drive:kalki_core") == "token-1"
     assert index.search("new evidence")[0]["document_id"] == "drive:file-1"
     assert index.search("local evidence")[0]["document_id"] == "local:keep"
 
 
 def test_failed_batch_does_not_advance_token_and_can_be_replayed(tmp_path):
     index = LocalKnowledgeIndex(tmp_path / "memory.db")
-    index.save_sync_token("google_drive", "token-before")
+    index.save_sync_token("google_drive:kalki_core", "token-before")
     source = FakeDrive([
         DriveChange("first", "drive://first", "replayable content"),
         DriveChange("missing-text", "drive://missing", None),
@@ -47,14 +47,14 @@ def test_failed_batch_does_not_advance_token_and_can_be_replayed(tmp_path):
 
     with pytest.raises(ValueError, match="no extracted text"):
         sync.sync_once()
-    assert index.get_sync_token("google_drive") == "token-before"
+    assert index.get_sync_token("google_drive:kalki_core") == "token-before"
     assert index.search("replayable")[0]["document_id"] == "drive:first"
 
     source.changes = [DriveChange("first", "drive://first", "replayable content"), DriveChange("second", "drive://second", "second record")]
     result = sync.sync_once()
     assert result["changed"] == 1
     assert result["unchanged"] == 1
-    assert index.get_sync_token("google_drive") == "token-after"
+    assert index.get_sync_token("google_drive:kalki_core") == "token-after"
 
 
 def test_snapshot_reconciliation_removes_only_drive_records(tmp_path):
@@ -68,3 +68,13 @@ def test_snapshot_reconciliation_removes_only_drive_records(tmp_path):
     assert result == {"changed": 1, "unchanged": 0, "deleted": 1}
     assert index.search("stale") == []
     assert index.search("local record")[0]["document_id"] == "local:stale"
+
+
+def test_snapshot_reconciliation_is_limited_to_its_namespace(tmp_path):
+    index = LocalKnowledgeIndex(tmp_path / "namespace-reconcile.db")
+    index.index("drive:core-stale", "drive://core-stale", "stale core source", {"source_system": "google_drive", "namespace": "kalki_core"})
+    index.index("drive:content-stale", "drive://content-stale", "stale story source", {"source_system": "google_drive", "namespace": "parampara_content"})
+    sync = DriveIndexer(index, FakeDrive([]), namespace="kalki_core")
+    sync.reconcile_snapshot([])
+    assert "drive:core-stale" not in index.list_document_ids(source_system="google_drive", namespace="kalki_core")
+    assert "drive:content-stale" in index.list_document_ids(source_system="google_drive", namespace="parampara_content")
