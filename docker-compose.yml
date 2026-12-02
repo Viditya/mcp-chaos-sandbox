@@ -6,6 +6,8 @@ services:
     container_name: mcp-chaos-sandbox
     ports:
       - "8000:8000"
+    volumes:
+      - kalki-memory-data:/app/data
     environment:
       - SANDBOX_ENV=production
       - SANDBOX_MODE=docker-cloud-microvm
@@ -19,3 +21,6 @@ services:
       interval: 30s
       timeout: 5s
       retries: 3
+
+volumes:
+  kalki-memory-data:
