@@ -42,9 +42,9 @@ mcp = FastMCP("KALKI Memory OS")
 
 
 @mcp.tool()
-def index_document(document_id: str, source_uri: str, content: str) -> dict[str, Any]:
+def index_document(document_id: str, source_uri: str, content: str, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
     """Index bounded local evidence with a server-computed SHA-256 provenance hash."""
-    return knowledge.index(document_id, source_uri, content)
+    return knowledge.index(document_id, source_uri, content, metadata)
 
 
 @mcp.tool()

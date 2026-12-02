@@ -1,6 +1,6 @@
 # KALKI Epistemic Microkernel: Local Retrieval and Evaluation
 
-Status: Phase 1 specification and local retrieval implementation proposed for review.
+Status: Phase 1 local retrieval is merged; Phase 2 evidence provenance is implemented locally and proposed for review.
 
 ## Reason
 
