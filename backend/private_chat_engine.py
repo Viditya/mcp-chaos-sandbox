@@ -140,7 +140,9 @@ def _sensitivity(messages: Iterable[ChatMessage]) -> dict[str, Any]:
 
 
 def analyze_export(text: str, *, top_terms: int = 30) -> dict[str, Any]:
-    if not isinstance(text, str) or not text.strip():
+    if not isinstance(text, str):
+        raise TypeError("text must be a string")
+    if not text.strip():
         raise ValueError("text must be a non-empty string")
     if len(text) > 250_000:
         raise ValueError("text exceeds the 250000 character limit")
