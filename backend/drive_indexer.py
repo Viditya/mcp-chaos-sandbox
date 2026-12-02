@@ -79,4 +79,19 @@ class DriveIndexer:
         return stats
 
     def reconcile_snapshot(self, files: Sequence[DriveChange]) -> dict[str, int]:
-        """Apply a complete Drive snapshot, then remove sta×nwöÚ$z{-®éÜj×È¡¥Ğ¥¸¥¹‘•à¹Í•…É  ‰Í¡…É•Í½ÕÉ”ˆ¥t€ôôl‰½É”‰t(€€€…ÍÍ•ÉĞm¡¥Ñl‰‘½Õµ•¹Ñ}¥‰t™½È¡¥Ğ¥¸¥¹‘•à¹Í•…É  ‰Í¡…É•Í½ÕÉ”ˆ°¹…µ•ÍÁ…”ô‰Á…É…µÁ…É…}½¹Ñ•¹Ğˆ¥t€ôôl‰É•…Ñ¥Ù”‰t(€€€İ¥Ñ ÁåÑ•ÍĞ¹É…¥Í•Ì¡Y…±Õ•ÉÉ½È°µ…Ñ ô‰¹…µ•ÍÁ…”ˆ¤è(€€€€€€€¥¹‘•à¹Í•…É  ‰Í¡…É•ˆ°¹…µ•ÍÁ…”ô‰A…É…µÁ…É„½¹Ñ•¹Ğˆ¤
+        """Apply a complete Drive snapshot, then remove stale Drive-owned rows."""
+        seen: set[str] = set()
+        changed = unchanged = 0
+        for change in files:
+            if change.deleted:
+                raise ValueError("A complete Drive snapshot cannot contain deletion events.")
+            document_id = self._document_id(change.file_id)
+            seen.add(document_id)
+            kind, _ = self._apply_change(change)
+            if kind == "unchanged":
+                unchanged += 1
+            else:
+                changed += 1
+        stale = set(self.index.list_document_ids(source_system=self.SOURCE_NAME, namespace=self.namespace)) - seen
+        deleted = sum(self.index.delete(document_id) for document_id in stale)
+        return {"changed": changed, "unchanged": unchanged, "deleted": deleted}
