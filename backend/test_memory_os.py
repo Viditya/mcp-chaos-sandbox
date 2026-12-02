@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import pytest
 from fastapi.testclient import TestClient
+from qdrant_client import QdrantClient
 
 from main import app
 from memory_mcp import mcp
-from memory_os import SQLiteMemory
+from memory_os import QdrantGraphMemory, SQLiteMemory
 
 
 AUTH = {"Authorization": "Bearer sandbox-test-token-12345"}
@@ -16,7 +17,8 @@ AUTH = {"Authorization": "Bearer sandbox-test-token-12345"}
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     monkeypatch.setenv("KALKI_MEMORY_DB", str(tmp_path / "memory.db"))
-    monkeypatch.delenv("QDRANT_URL", raising=False)
+    monkeypatch.setenv("QDRANT_URL", "memory://")
+    monkeypatch.setenv("QDRANT_VECTOR_SIZE", "3")
     with TestClient(app) as test_client:
         yield test_client
 
@@ -78,12 +80,36 @@ def test_chaos_execute_replays_response_and_rejects_key_reuse(client) -> None:
 
 
 def test_graph_tier_fails_explicitly_when_qdrant_is_not_configured(client) -> None:
+    client.app.state.memory_graph = None
     response = client.put(
         "/api/v1/memory/graph",
         json={"memory_id": "mem-1", "text": "memory", "vector": [0.1, 0.2]},
         headers=AUTH,
     )
     assert response.status_code == 503
+
+
+def test_graph_memory_api_contract_round_trips_through_qdrant(client) -> None:
+    stored = client.put(
+        "/api/v1/memory/graph",
+        json={
+            "memory_id": "api-memory-1",
+            "text": "FastAPI and MCP share memory contracts",
+            "vector": [1.0, 0.0, 0.0],
+            "entities": ["FastAPI", "MCP"],
+            "relations": [{"source": "FastAPI", "relation": "shares", "target": "MCP"}],
+        },
+        headers=AUTH,
+    )
+    results = client.post(
+        "/api/v1/memory/graph/search",
+        json={"vector": [1.0, 0.0, 0.0], "limit": 1},
+        headers=AUTH,
+    )
+    assert stored.status_code == 202
+    assert stored.json()["stored"] is True
+    assert results.status_code == 200
+    assert results.json()[0]["id"] == "api-memory-1"
 
 
 def test_sqlite_pinned_and_summary_survive_new_service_instance(tmp_path) -> None:
@@ -109,3 +135,25 @@ def test_mcp_server_registers_memory_tools() -> None:
         "write_graph_memory",
         "search_graph_memory",
     }
+
+
+def test_qdrant_graph_tier_upserts_and_searches_relationship_payloads() -> None:
+    client = QdrantClient(":memory:")
+    graph = QdrantGraphMemory(client, collection="memory-test", vector_size=3)
+    graph.ensure_collection()
+    graph.upsert(
+        memory_id="mem-kalki-1",
+        text="KALKI connects the memory tiers",
+        vector=[1.0, 0.0, 0.0],
+        entities=["KALKI", "Memory OS"],
+        relations=[{"source": "KALKI", "relation": "uses", "target": "Memory OS"}],
+        metadata={"tier": 3},
+    )
+
+    hits = graph.search(vector=[1.0, 0.0, 0.0], limit=1)
+    assert hits[0]["id"] == "mem-kalki-1"
+    assert hits[0]["entities"] == ["KALKI", "Memory OS"]
+    assert hits[0]["relations"][0]["target"] == "Memory OS"
+    with pytest.raises(ValueError, match="dimension"):
+        graph.search(vector=[1.0, 0.0])
+    client.close()

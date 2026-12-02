@@ -11,7 +11,12 @@ services:
     environment:
       - SANDBOX_ENV=production
       - SANDBOX_MODE=docker-cloud-microvm
-      - SANDBOX_BEARER_TOKEN=sandbox-test-token-12345
+      - SANDBOX_BEARER_TOKEN=${SANDBOX_BEARER_TOKEN:?Set SANDBOX_BEARER_TOKEN in your local .env file}
+      - QDRANT_URL=http://qdrant:6333
+      - QDRANT_COLLECTION=kalki_memory
+      - QDRANT_VECTOR_SIZE=1536
+    depends_on:
+      - qdrant
     env_file:
       - path: .env
         required: false
@@ -22,5 +27,12 @@ services:
       timeout: 5s
       retries: 3
 
+  qdrant:
+    image: qdrant/qdrant:v1.12.1
+    volumes:
+      - qdrant-memory-data:/qdrant/storage
+    restart: unless-stopped
+
 volumes:
   kalki-memory-data:
+  qdrant-memory-data:
