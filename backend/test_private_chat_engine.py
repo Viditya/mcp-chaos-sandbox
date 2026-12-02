@@ -107,7 +107,7 @@ def test_unicode_normalization_and_malformed_ocr_noise_do_not_break_processing()
     assert report['status'] == 'processed'
     assert report['messages_parsed'] == 2
     assert report['participants'][0]['name'] == 'Ami'
-    assert 'blurred OCR noise' in report['evidence'][0]['message']['text'] or report['messages_parsed'] == 2
+    rows = parse_export(\n        '21/05/19, 10:07 pm - Ami: café — नमस्ते\\n'\n        'blurred OCR noise without a timestamp\\n'\n        '22/05/19, 10:08 pm - Celine: [unclear]'\n    )\n    assert 'blurred OCR noise' in rows[0].text
 
 
 def test_sensitive_terms_are_visible_text_labels_only():
