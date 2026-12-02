@@ -221,8 +221,11 @@ def redact_text(text: str) -> str:
         "[PHONE_REDACTED]",
         text,
     )
+    if "@" not in text:
+        return text
     return re.sub(
-        r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}",
+        r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}"
+        r"@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}(?![A-Za-z0-9.-])",
         "[EMAIL_REDACTED]",
         text,
     )

@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from private_chat_engine import MAX_INPUT_CHARS, analyze_export, parse_export, redact_text
@@ -119,6 +121,13 @@ def test_sensitive_terms_are_visible_text_labels_only():
 def test_analysis_rejects_oversized_input_deterministically():
     with pytest.raises(ValueError):
         analyze_export('x' * (MAX_INPUT_CHARS + 1))
+
+
+def test_redaction_scales_for_long_text_without_email_addresses():
+    source = 'x' * 20_000_000
+    started = time.perf_counter()
+    assert redact_text(source) == source
+    assert time.perf_counter() - started < 5
 
 
 def test_sensitive_markers_are_classified_without_crashing_or_inference():
