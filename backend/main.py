@@ -39,6 +39,7 @@ try:  # Supports both ``uvicorn backend.main:app`` and tests importing from back
         reset_task_chaos_state,
     )
     from .memory_os import QdrantGraphMemory, SQLiteMemory
+    from .knowledge_index import LocalKnowledgeIndex
     from .memory_api import router as memory_router
     from .memory_os import IdempotencyConflict, IdempotencyInProgress
 except ImportError:  # pragma: no cover - exercised by the legacy direct-module test layout.
@@ -55,6 +56,7 @@ except ImportError:  # pragma: no cover - exercised by the legacy direct-module 
     from gatekeeper import System1Gatekeeper
     from chaos_harness import execute_with_chaos_harness, get_task_chaos_counters, reset_task_chaos_state
     from memory_os import QdrantGraphMemory, SQLiteMemory
+    from knowledge_index import LocalKnowledgeIndex
     from memory_api import router as memory_router
     from memory_os import IdempotencyConflict, IdempotencyInProgress
 
@@ -85,6 +87,7 @@ async def combine_lifespans(app: FastAPI) -> AsyncGenerator[None, None]:
         "KALKI_MEMORY_DB", str(Path(__file__).resolve().parent.parent / "data" / "kalki_memory.db")
     )
     app.state.memory_sqlite = SQLiteMemory(database_path)
+    app.state.knowledge_index = LocalKnowledgeIndex(database_path)
     app.state.memory_graph = None
     app.state.memory_qdrant_client = None
     qdrant_url = os.getenv("QDRANT_URL")
