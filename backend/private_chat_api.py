@@ -1,7 +1,7 @@
 """Authenticated local API for deterministic private-chat evidence analysis."""
 from __future__ import annotations
 from typing import Any
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 try:
     from .auth import require_bearer_token
@@ -27,16 +27,29 @@ def analyze_private_chat(payload: ChatAnalysisRequest) -> dict[str, Any]:
 async def upload_private_chat(
     file: UploadFile = File(...),
     redact: bool = True,
-    top_terms: int = 30,
+    top_terms: int = Query(default=30, ge=1, le=100),
     _token: str = Depends(require_bearer_token),
 ) -> dict[str, Any]:
     if not file.filename:
-        raise ValueError("filename is required")
-    data = await file.read()
+        raise HTTPException(status_code=400, detail="filename is required")
+    data = bytearray()
     try:
-        ingested = ingest_file(file.filename, data)
+        while True:
+            remaining = MAX_INPUT_CHARS - len(data)
+            chunk = await file.read(min(64 * 1024, remaining + 1))
+            if not chunk:
+                break
+            data.extend(chunk)
+            if len(data) > MAX_INPUT_CHARS:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"file exceeds the {MAX_INPUT_CHARS}-byte upload limit",
+                )
+        ingested = ingest_file(file.filename, bytes(data))
     except (TypeError, ValueError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    finally:
+        await file.close()
     source = redact_text(ingested["text"]) if redact else ingested["text"]
     result = analyze_export(source, top_terms=top_terms) if source.strip() else {
         "status": "processed",

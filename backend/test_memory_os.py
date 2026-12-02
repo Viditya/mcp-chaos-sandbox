@@ -175,6 +175,7 @@ def test_mcp_server_registers_memory_tools() -> None:
     registered = asyncio.run(mcp.list_tools())
     names = {tool.name for tool in registered}
     assert names == {
+        "analyze_private_chat",
         "propose_pinned_memory",
         "read_pinned_memory",
         "recall_memory",

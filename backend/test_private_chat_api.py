@@ -2,6 +2,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.main import app
+from backend.private_chat_engine import MAX_INPUT_CHARS
 
 TOKEN = 'private-chat-test-token-12345678901234567890'
 
@@ -62,7 +63,7 @@ def test_private_chat_endpoint_processes_sensitive_text_without_uncensored_infer
 
 
 def test_oversized_validation_does_not_echo_private_payload(client):
-    oversized = 'x' * 5_000_001
+    oversized = 'x' * (MAX_INPUT_CHARS + 1)
     response = client.post(
         '/api/v1/private-chat/analyze',
         headers={'Authorization': f'Bearer {TOKEN}'},

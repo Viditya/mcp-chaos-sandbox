@@ -9,8 +9,8 @@ Apply Google Drive file changes to the local evidence catalog without re-indexin
 ## Contract
 
 - `GoogleDriveSource` accepts an injected bearer-token callback, captures a start token before taking an initial paginated snapshot, and then returns ordered change batches with a next sync token.
-- The adapter extracts Google Docs as `text/plain` exports and accepts `text/plain` and `text/markdown` files, bounded by a configurable byte limit. Unsupported MIME types are skipped at initial import and treated as deletions on update so stale extracted text is removed.
-- OAuth consent, token refresh, secret storage, PDF/Office extraction, and actual Drive-account validation remain deployment responsibilities. No credentials or private source content belong in this repository.
+- The adapter extracts Google Docs as `text/plain` exports, extracts embedded text from PDFs, and accepts `text/plain` and `text/markdown` files, bounded by a configurable byte limit and a 250-page PDF cap. Scanned PDFs without text and encrypted PDFs fail closed; OCR is not implemented. Unsupported MIME types are skipped at initial import and treated as deletions on update so stale extracted text is removed.
+- OAuth consent, token refresh, secret storage, Office extraction and actual Drive-account validation remain deployment responsibilities. PDF OCR remains a follow-up for scanned documents. No credentials or private source content belong in this repository.
 - The engine namespaces document IDs as `drive:<file_id>`, tags records as `source_system=google_drive`, and assigns a configured content namespace.
 - New or changed content is SHA-256 checked and committed with its metadata; unchanged records are no-ops. Removed-file events delete the matching catalog and FTS rows.
 - The checkpoint advances only after every change in the batch has applied. If processing fails, retrying the previous token is safe because index, update, and delete operations are idempotent.
