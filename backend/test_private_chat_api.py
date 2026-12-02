@@ -59,3 +59,16 @@ def test_private_chat_endpoint_processes_sensitive_text_without_uncensored_infer
     assert body['sensitivity']['scope'] == 'visible_text_only'
     assert body['api_calls'] == 0
     assert body['inference_policy']['sexual_activity_inference'] is False
+
+
+def test_oversized_validation_does_not_echo_private_payload(client):
+    oversized = 'x' * 5_000_001
+    response = client.post(
+        '/api/v1/private-chat/analyze',
+        headers={'Authorization': f'Bearer {TOKEN}'},
+        json={'text': oversized},
+    )
+    assert response.status_code == 422
+    body_text = response.text
+    assert len(body_text) < 1000
+    assert oversized[:100] not in body_text
