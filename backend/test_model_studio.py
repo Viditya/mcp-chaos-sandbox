@@ -1,0 +1,147 @@
+import os
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import httpx2 as httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.main import app
+from backend import model_studio as ms
+
+HEADERS = {"Authorization": "Bearer integration-test-token-only-1234567890"}
+RUN = "/api/v1/model-studio/run"
+STATUS = "/api/v1/model-studio/status"
+
+
+@pytest.fixture
+def sandbox(tmp_path, monkeypatch):
+    for name in tuple(os.environ):
+        if name.startswith(("KALKI_LOCAL_", "KALKI_PAID_", "KALKI_FREE_")) or name in (
+            "KALKI_OBSERVABILITY", "QDRANT_URL", "KALKI_5H_USD_MICROS", "KALKI_WEEK_USD_MICROS"
+        ):
+            monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("KALKI_MEMORY_DB", str(tmp_path / "kalki.db"))
+
+
+def payload(**fields):
+    return {"run_id": str(uuid4()), "prompt": "local private fixture", **fields}
+
+
+def configure_paid(monkeypatch, five="1000", week="3000"):
+    for key, val in {
+        "KALKI_PAID_MODEL": "fixture", "KALKI_PAID_API_KEY": "not-a-key", "KALKI_PAID_ENABLED": "1",
+        "KALKI_PAID_RESERVE_USD_MICROS": "1000", "KALKI_5H_USD_MICROS": five, "KALKI_WEEK_USD_MICROS": week,
+    }.items():
+        monkeypatch.setenv(key, val)
+
+
+def test_simulator_fails_over_without_dispatch_or_reservation(sandbox, monkeypatch):
+    generate = AsyncMock(side_effect=AssertionError("must not dispatch"))
+    monkeypatch.setattr(ms.Studio, "generate", generate)
+    configure_paid(monkeypatch)
+    with TestClient(app) as web:
+        assert web.get(STATUS).status_code in (401, 403)
+        assert web.post(RUN, json=payload()).status_code in (401, 403)
+        result = web.post(RUN, headers=HEADERS, json=payload(allow_remote=True, allow_paid=True,
+            simulate_unavailable=["local", "free"])).json()
+        assert [a["status"] for a in result["attempts"]] == [
+            "simulated_unavailable", "simulated_unavailable", "simulated_success"]
+        assert result["selected"] == "paid"
+        assert result["reserved_usd_micros"] == web.get(STATUS, headers=HEADERS).json()["reserved_5h"] == 0
+    generate.assert_not_called()
+
+
+def test_live_never_sends_remotely_by_default(sandbox, monkeypatch):
+    monkeypatch.setenv("KALKI_FREE_MODEL", "fixture:free")
+    monkeypatch.setenv("KALKI_FREE_API_KEY", "not-a-key")
+    configure_paid(monkeypatch)
+    generate = AsyncMock(side_effect=AssertionError("must not dispatch"))
+    monkeypatch.setattr(ms.Studio, "generate", generate)
+    with TestClient(app) as web:
+        assert web.post(RUN, headers=HEADERS, json=payload(mode="live", route="paid", allow_paid=True)).json()["attempts"][0]["status"] == "remote_not_allowed"
+        assert web.post(RUN, headers=HEADERS, json=payload(mode="live", route="paid", allow_remote=True)).json()["attempts"][0]["status"] == "paid_not_allowed"
+        assert web.post(RUN, headers=HEADERS, json=payload(mode="live", simulate_unavailable=["paid"])).status_code == 422
+    generate.assert_not_called()
+
+
+def test_local_and_free_wire_payload_through_langchain(sandbox, monkeypatch):
+    monkeypatch.setenv("KALKI_LOCAL_MODEL", "test-local")
+    monkeypatch.setenv("KALKI_FREE_MODEL", "fixture:free")
+    monkeypatch.setenv("KALKI_FREE_API_KEY", "fixture-free-key")
+    import json
+    calls = []
+
+    def fake_transport(request):
+        body = json.loads(request.content)
+        calls.append((request, body))
+        if request.url.host == "127.0.0.1":
+            return httpx.Response(503)
+        return httpx.Response(200, json={"id": "mock", "object": "chat.completion", "created": 1, "model": "fixture:free", "choices": [
+            {"index": 0, "message": {"role": "assistant", "content": "Provider fixture reply."}, "finish_reason": "stop"}
+        ]})
+
+    monkeypatch.setattr(ms.Studio, "http_client", staticmethod(lambda: httpx.AsyncClient(transport=httpx.MockTransport(fake_transport))))
+    with TestClient(app) as web:
+        result = web.post(RUN, headers=HEADERS, json=payload(mode="live", allow_remote=True)).json()
+    assert [str(r.url) for r, _ in calls] == ["http://127.0.0.1:8001/v1" + "/chat/completions", ms.FREE_URL + "/chat/completions"]
+    assert calls[1][1]["provider"]["allow_fallbacks"] is False
+    assert calls[1][1]["max_tokens"] == 256
+    assert result["selected"] == "free" and result["answer"] == "Provider fixture reply."
+    assert result["attempts"][0]["status"] == "provider_unavailable"
+
+
+def test_paid_timeout_sticks_replays_are_rejected_and_budget_is_durable(sandbox, monkeypatch):
+    configure_paid(monkeypatch)
+    generate = AsyncMock(side_effect=TimeoutError("provider secret"))
+    monkeypatch.setattr(ms.Studio, "generate", generate)
+    with TestClient(app) as web:
+        p = payload(mode="live", route="paid", allow_paid=True, allow_remote=True)
+        result = web.post(RUN, headers=HEADERS, json=p)
+        assert result.json()["reserved_usd_micros"] == 1000
+        assert result.json()["attempts"][0]["status"] == "provider_unavailable"
+        assert "provider secret" not in result.text
+        assert web.post(RUN, headers=HEADERS, json=p).json()["attempts"][0]["status"] == "duplicate_paid_run"
+    with TestClient(app) as web:
+        assert web.post(RUN, headers=HEADERS, json={**p, "run_id": str(uuid4())}).json()["attempts"][0]["status"] == "budget_exhausted"
+        assert web.get(STATUS, headers=HEADERS).json()["reserved_7d"] == 1000
+    generate.assert_awaited_once()
+
+
+def test_budget_serializes_reservations_and_separate_windows(sandbox, monkeypatch):
+    configure_paid(monkeypatch, five="1000", week="1000")
+    studio = ms.Studio(os.environ["KALKI_MEMORY_DB"])
+    now = 1000000
+    monkeypatch.setattr(ms.time, "time", lambda: now)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: studio.reserve(uuid4()), range(8)))
+    assert results.count(None) == 1 and results.count("budget_exhausted") == 7
+    now += 18001
+    assert studio.reserve(uuid4()) == "budget_exhausted"
+    with sqlite3.connect(studio.db) as con:
+        assert studio.spent(con, now) == (0, 1000)
+    now += 604800
+    assert studio.reserve(uuid4()) is None
+
+
+def test_trace_payload_excludes_prompt_and_answer(sandbox, monkeypatch):
+    from unittest.mock import Mock
+    from datetime import datetime, timezone
+    studio = ms.Studio(os.environ["KALKI_MEMORY_DB"])
+    studio.trace_client = Mock()
+    studio.telemetry = "langsmith"
+    run = ms.Run(**payload(mode="live"))
+    studio.trace(run, {"selected": "free", "attempts": [{"tier": "free", "status": "answered", "ms": 10}],
+                       "new_reservation": 0, "answer": "private model response"}, datetime.now(timezone.utc))
+    kwargs = studio.trace_client.create_run.call_args.kwargs
+    assert kwargs["inputs"] == {}
+    assert run.prompt not in str(kwargs)
+    assert "private model response" not in str(kwargs)
+
+
+def test_paid_stays_unconfigured_without_limits(sandbox, monkeypatch):
+    configure_paid(monkeypatch, five="0")
+    with TestClient(app) as web:
+        assert web.get(STATUS, headers=HEADERS).json()["providers"]["paid"] is None

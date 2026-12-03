@@ -68,6 +68,10 @@ flowchart TD
 
 ---
 
+## KALKI Model Studio
+
+Run local, free hosted, and paid models through a bounded LangGraph routing flow in the web app. Start with simulation to test fallback at no cost. See the [Model Studio setup and safeguards](docs/KALKI_MODEL_STUDIO.md).
+
 ## ⚡ Key Capabilities
 
 ### 0. KALKI Three-Tier Memory OS
