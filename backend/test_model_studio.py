@@ -145,3 +145,16 @@ def test_paid_stays_unconfigured_without_limits(sandbox, monkeypatch):
     configure_paid(monkeypatch, five="0")
     with TestClient(app) as web:
         assert web.get(STATUS, headers=HEADERS).json()["providers"]["paid"] is None
+
+
+def test_truncated_output_never_counts_as_answer(sandbox, monkeypatch):
+    monkeypatch.setenv("KALKI_LOCAL_MODEL", "fixture")
+    def transport(request):
+        return httpx.Response(200, json={"id": "mock", "object": "chat.completion", "created": 1, "model": "fixture", "choices": [
+            {"index": 0, "message": {"role": "assistant", "content": "Incomplete content"}, "finish_reason": "length"}
+        ]})
+    monkeypatch.setattr(ms.Studio, "http_client", staticmethod(lambda: httpx.AsyncClient(transport=httpx.MockTransport(transport))))
+    with TestClient(app) as web:
+        r = web.post(RUN, headers=HEADERS, json=payload(mode="live")).json()
+    assert not r["selected"] and r["answer"] == ""
+    assert [a["status"] for a in r["attempts"]] == ["response_truncated", "remote_not_allowed", "remote_not_allowed"]

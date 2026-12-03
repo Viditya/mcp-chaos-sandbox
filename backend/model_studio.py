@@ -61,6 +61,10 @@ class Run(BaseModel):
     simulate_unavailable: list[Tier] = Field(default_factory=list, max_length=3)
 
 
+class TruncatedResponse(ValueError):
+    """A cut-off response is not a completed answer."""
+
+
 class State(TypedDict, total=False):
     run: Run
     order: list[Tier]
@@ -161,6 +165,8 @@ class Studio:
                 model = ChatOpenAI(model=provider.model, base_url=provider.url, api_key=provider.key, use_responses_api=False,
                                    max_retries=0, timeout=10, http_async_client=client, http_client=sync_client, **kwargs)
                 reply = await model.ainvoke([SystemMessage(content=SYSTEM), HumanMessage(content=prompt)])
+        if reply.response_metadata.get("finish_reason") in {"length", "max_tokens"}:
+            raise TruncatedResponse()
         if not isinstance(reply.content, str) or not reply.content.strip():
             raise ValueError("Empty or unsupported model response")
         return reply.content[:12000]
@@ -194,6 +200,8 @@ class Studio:
             try:
                 answer = await asyncio.wait_for(self.generate(provider, run.prompt), timeout=12)
                 status = "answered"
+            except TruncatedResponse:
+                status = "response_truncated"
             except Exception:
                 # Never relay upstream error bodies, credentials, prompts or responses.
                 pass

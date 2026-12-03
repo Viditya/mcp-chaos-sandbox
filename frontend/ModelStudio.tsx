@@ -12,7 +12,7 @@ const errorLabels: Record<string, string> = {
   simulated_success: 'Simulated response', simulated_unavailable: 'Simulated outage', remote_not_allowed: 'Cloud not allowed',
   paid_not_allowed: 'Paid not allowed', not_configured: 'Provider not configured', provider_unavailable: 'Provider unavailable',
   budget_exhausted: 'Budget limit reached', ledger_unavailable: 'Budget ledger unavailable', duplicate_paid_run: 'Paid run already reserved',
-  answered: 'Answered',
+  response_truncated: 'Response cut off', answered: 'Answered',
 };
 const money = (micros: number) => '$' + (micros / 1e6).toFixed(6).replace(/(\.\d{2,}?)0+$/, '$1');
 
