@@ -25,6 +25,24 @@ Open http://127.0.0.1:8000. In another terminal that shares the environment, ret
 
 For Docker, use the root Dockerfile. Keep the app behind private access and TLS. Existing Docker Compose's named volume persists the budget ledger with the SQLite memory database; do not scale across separate SQLite databases and assume the caps are global. Model Studio is not a multi-tenant/public login surface.
 
+## Local SLM quick start: Qwen2.5-0.5B Instruct
+
+Use the open-weight [official Qwen GGUF](https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/blob/main/qwen2.5-0.5b-instruct-q4_k_m.gguf) (Apache 2.0). The Q4_K_M file is about 491 MB and is not bundled. Download it once; inference then runs locally. With [llama.cpp](https://github.com/ggml-org/llama.cpp) installed, serve that file in a second terminal:
+
+```bash
+llama-server -m ./qwen2.5-0.5b-instruct-q4_k_m.gguf \
+  --alias qwen2.5-0.5b-instruct --host 127.0.0.1 --port 8001 -c 2048
+```
+
+Export these in the app's terminal before starting Uvicorn:
+
+```bash
+export KALKI_LOCAL_MODEL=qwen2.5-0.5b-instruct
+export KALKI_LOCAL_BASE_URL=http://127.0.0.1:8001/v1
+```
+
+In Model Studio select **Live providers** and leave hosted consent off. No provider API key or GPU is required for this CPU baseline. It is a general-purpose starter model, not a KALKI-trained or quality-benchmarked one.
+
 ## Live setup
 
 | Route | Server configuration | Behavior |
