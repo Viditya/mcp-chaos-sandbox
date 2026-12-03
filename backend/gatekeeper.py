@@ -6,7 +6,10 @@ Design Pattern: Chain of Responsibility / Deterministic Circuit Breaker.
 
 from dataclasses import dataclass, field
 from typing import Dict, List, Tuple
-from schemas import SandboxTaskRequest
+try:
+    from .schemas import SandboxTaskRequest
+except ImportError:  # Legacy direct-module test layout
+    from schemas import SandboxTaskRequest
 
 
 

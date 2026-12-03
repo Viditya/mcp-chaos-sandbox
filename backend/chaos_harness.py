@@ -8,7 +8,10 @@ from contextvars import ContextVar
 import copy
 import random
 from typing import Any, Callable, Coroutine, Dict, Optional, Tuple
-from schemas import ChaosConfig, FaultCategory, TriggerStrategy
+try:
+    from .schemas import ChaosConfig, FaultCategory, TriggerStrategy
+except ImportError:  # Legacy direct-module test layout
+    from schemas import ChaosConfig, FaultCategory, TriggerStrategy
 
 
 # Task-scoped state isolation so parallel microVM workers never bleed counters
