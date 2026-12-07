@@ -44,6 +44,7 @@ try:  # Supports both ``uvicorn backend.main:app`` and tests importing from back
     from .knowledge_index import LocalKnowledgeIndex
     from .memory_api import router as memory_router
     from .private_chat_api import router as private_chat_router
+    from .model_studio import Studio, router as model_studio_router
     from .memory_os import IdempotencyConflict, IdempotencyInProgress
 except ImportError:  # pragma: no cover - exercised by the legacy direct-module test layout.
     from auth import require_bearer_token
@@ -62,6 +63,7 @@ except ImportError:  # pragma: no cover - exercised by the legacy direct-module 
     from knowledge_index import LocalKnowledgeIndex
     from memory_api import router as memory_router
     from private_chat_api import router as private_chat_router
+    from model_studio import Studio, router as model_studio_router
     from memory_os import IdempotencyConflict, IdempotencyInProgress
 
 
@@ -91,6 +93,7 @@ async def combine_lifespans(app: FastAPI) -> AsyncGenerator[None, None]:
         "KALKI_MEMORY_DB", str(Path(__file__).resolve().parent.parent / "data" / "kalki_memory.db")
     )
     app.state.memory_sqlite = SQLiteMemory(database_path)
+    app.state.model_studio = Studio(database_path)
     app.state.knowledge_index = LocalKnowledgeIndex(database_path)
     app.state.memory_graph = None
     app.state.memory_qdrant_client = None
@@ -136,6 +139,7 @@ app = FastAPI(
 )
 app.include_router(memory_router)
 app.include_router(private_chat_router)
+app.include_router(model_studio_router)
 
 
 @app.exception_handler(RequestValidationError)
