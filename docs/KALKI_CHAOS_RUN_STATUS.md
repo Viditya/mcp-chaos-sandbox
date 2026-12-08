@@ -106,3 +106,16 @@ another milestone. Older runs can legitimately lack this event.
 A crashed worker can leave a confirmed gate step but no saved result;
 the lease still expires to reconciliation. No scheduler or deployment change.
 Rollback: revert the route and label; historical event rows remain readable.
+
+### Batch 11: typed evidence for the inline synthetic worker
+
+Baseline: `24ab00f`. Add ordered `worker_started` and `worker_returned`
+milestones scoped to the matching active claim, after the gate and only
+inside the synthetic callback. Reject a duplicate, expired, or out-of-order
+milestone without changing the lease. A gate-only fallback has no worker
+events. A worker return precedes synthetic fault evaluation and is neither
+a successful result, a heartbeat, a real tool invocation, nor delivery.
+Keep stored statuses, older event histories and idempotent replay compatible.
+Acceptance: a forced process exit after worker entry leaves only the start
+milestone; restart/retry does not rerun it. No production or live tools.
+Rollback: revert the callback instrumentation; keep additive event rows.

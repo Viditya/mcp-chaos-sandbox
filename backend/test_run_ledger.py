@@ -91,3 +91,26 @@ class TestRunLedger(unittest.TestCase):
         b = self.ledger.claim("b", "hash")
         self.assertFalse(self.ledger.complete("b", a.run_id, {"wrong":True}))
         self.assertEqual(self.ledger.status(b.run_id)["execution"], "lease_open")
+
+    def test_worker_evidence_is_typed_ordered_and_lease_bound(self):
+        from run_ledger import WorkerEvent
+
+        a = self.ledger.claim("a", "hash")
+        b = self.ledger.claim("b", "hash")
+        start, returned = WorkerEvent.STARTED, WorkerEvent.RETURNED
+        with self.assertRaises(TypeError):
+            self.ledger.record_worker_event("a", a.run_id, "worker_started")
+        self.assertFalse(self.ledger.record_worker_event("a", a.run_id, start))
+        self.assertTrue(self.ledger.record_gate_evaluated("a", a.run_id))
+        self.assertFalse(self.ledger.record_worker_event("a", a.run_id, returned))
+        self.assertFalse(self.ledger.record_worker_event("b", a.run_id, start))
+        self.assertTrue(self.ledger.record_worker_event("a", a.run_id, start))
+        self.assertFalse(self.ledger.record_worker_event("a", a.run_id, start))
+        self.now = 130
+        self.assertFalse(self.ledger.record_worker_event("a", a.run_id, returned))
+        evidence = self.ledger.status(a.run_id)
+        self.assertEqual(evidence["execution"], "needs_reconciliation")
+        self.assertEqual(evidence["delivery"], "unknown")
+        self.assertEqual([e["kind"] for e in evidence["events"]],
+                         ["claimed", "gate_evaluated", "worker_started"])
+        self.assertEqual([e["kind"] for e in self.ledger.status(b.run_id)["events"]], ["claimed"])

@@ -26,12 +26,12 @@ import uvicorn
 from backend import run_ledger
 if sys.argv[1] == "cut":
     run_ledger.LEASE_SECONDS = 3
-    real_complete = run_ledger.RunLedger.complete
-    def complete(self, key, run_id, result):
-        if key == "restart-interrupted":
+    real_event = run_ledger.RunLedger.record_worker_event
+    def event(self, key, run_id, phase):
+        if key == "restart-interrupted" and phase is run_ledger.WorkerEvent.RETURNED:
             os._exit(71)
-        return real_complete(self, key, run_id, result)
-    run_ledger.RunLedger.complete = complete
+        return real_event(self, key, run_id, phase)
+    run_ledger.RunLedger.record_worker_event = event
 if sys.argv[1] in ("hold", "peer"):
     real_complete = run_ledger.RunLedger.complete
     sync = Path(os.environ["KALKI_FIXTURE_SYNC_DIR"])
@@ -115,7 +115,7 @@ def test_http_restart_distinguishes_committed_and_interrupted_run(tmp_path):
         status, _, saved = call(origin, f"/api/v1/runs/{saved_id}")
         assert status == 200 and saved["execution"] == "result_saved"
         assert saved["delivery"] == "unknown"
-        assert [e["kind"] for e in saved["events"]] == ["claimed", "gate_evaluated", "result_saved"]
+        assert [e["kind"] for e in saved["events"]] == ["claimed", "gate_evaluated", "worker_started", "worker_returned", "result_saved"]
 
         status, interrupted_id, _ = call(origin, path, body("restart-interrupted"))
         assert status == 409 and interrupted_id and interrupted_id != saved_id
@@ -123,7 +123,7 @@ def test_http_restart_distinguishes_committed_and_interrupted_run(tmp_path):
         while True:
             status, _, result = call(origin, f"/api/v1/runs/{interrupted_id}")
             assert status == 200 and result["delivery"] == "unknown"
-            assert [e["kind"] for e in result["events"]] == ["claimed", "gate_evaluated"]
+            assert [e["kind"] for e in result["events"]] == ["claimed", "gate_evaluated", "worker_started"]
             if result["execution"] == "needs_reconciliation":
                 break
             assert result["execution"] == "lease_open"
@@ -180,7 +180,7 @@ def test_overlapping_posts_across_processes_execute_once(tmp_path):
                 assert conflict == 409 and leaked_id is None and "different request" in response["detail"]
                 status, _, interim = call(peer, f"/api/v1/runs/{rid}")
                 assert status == 200 and interim["execution"] == "lease_open"
-                assert [e["kind"] for e in interim["events"]] == ["claimed", "gate_evaluated"]
+                assert [e["kind"] for e in interim["events"]] == ["claimed", "gate_evaluated", "worker_started", "worker_returned"]
                 assert not (tmp_path / "peer.commit-attempts").exists()
             finally:
                 (tmp_path / "release").touch()
@@ -191,6 +191,6 @@ def test_overlapping_posts_across_processes_execute_once(tmp_path):
         status, _, saved = call(peer, f"/api/v1/runs/{rid}")
         assert status == 200 and saved["execution"] == "result_saved"
         assert saved["delivery"] == "unknown"
-        assert [e["kind"] for e in saved["events"]] == ["claimed", "gate_evaluated", "result_saved"]
+        assert [e["kind"] for e in saved["events"]] == ["claimed", "gate_evaluated", "worker_started", "worker_returned", "result_saved"]
         assert trace.read_text().splitlines() == [rid]
         assert not (tmp_path / "peer.commit-attempts").exists()

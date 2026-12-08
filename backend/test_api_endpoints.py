@@ -182,4 +182,21 @@ def test_fixed_dashboard_fixture_replays_after_reopening_storage(tmp_path, monke
     status = client.get(f"/api/v1/runs/{run_id}", headers=AUTH_HEADERS).json()
     assert status["execution"] == "result_saved"
     assert status["delivery"] == "unknown"
-    assert [event["kind"] for event in status["events"]] == ["claimed", "gate_evaluated", "result_saved"]
+    assert [event["kind"] for event in status["events"]] == ["claimed", "gate_evaluated", "worker_started", "worker_returned", "result_saved"]
+
+def test_gate_only_fallback_does_not_claim_a_worker(tmp_path, monkeypatch):
+    from memory_os import SQLiteMemory
+
+    monkeypatch.setattr(app.state, "memory_sqlite", SQLiteMemory(tmp_path / "fallback.db"), raising=False)
+    monkeypatch.setattr(app.state, "run_ledger", None, raising=False)
+    response = client.post("/api/v1/chaos/execute", json={
+        "session_id": "worker-evidence-fallback",
+        "idempotency_key": "worker-evidence-fallback",
+        "intent_query": "Low confidence synthetic fixture", "intent_confidence": 0.2,
+        "target_sandbox": "chaos-harness",
+    }, headers=AUTH_HEADERS)
+    assert response.status_code == 200
+    assert response.json()["gatekeeper_action"] != "proceed"
+    run = client.get(f"/api/v1/runs/{response.headers['X-KALKI-Run-ID']}", headers=AUTH_HEADERS).json()
+    assert run["execution"] == "result_saved"
+    assert [e["kind"] for e in run["events"]] == ["claimed", "gate_evaluated", "result_saved"]
