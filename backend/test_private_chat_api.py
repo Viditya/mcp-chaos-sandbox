@@ -73,3 +73,16 @@ def test_oversized_validation_does_not_echo_private_payload(client):
     body_text = response.text
     assert len(body_text) < 1000
     assert oversized[:100] not in body_text
+
+
+def test_validation_returns_only_fixed_no_store_error(client):
+    sentinel = "synthetic-value-not-for-response"
+    response = client.post(
+        "/api/v1/private-chat/analyze",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        json={"text": {"unexpected": sentinel}, "top_terms": sentinel},
+    )
+    assert response.status_code == 422
+    assert response.headers.get("Cache-Control") == "no-store"
+    assert response.json() == {"detail": [{"type": "invalid_request", "msg": "Request validation failed."}]}
+    assert sentinel not in response.text

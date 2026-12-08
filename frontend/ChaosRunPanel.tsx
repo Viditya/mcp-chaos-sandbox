@@ -2,15 +2,13 @@ import { useState } from "react";
 import { getSavedReceipt, isRunEvent, RunReceipt, type RunEvent } from "./RunReceipt";
 import { getWorkerEvidence, WorkerEvidence } from "./WorkerEvidence";
 
-const storageKey = "kalki.chaos.fixture.v1";
-const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+import { isRunUuid, loadRunReference, saveRunReference, type RunReference } from "./runReference";
 export function getRunIdForInspection(response: Pick<Response, "ok" | "status" | "headers">): string | null {
   if (!response.ok && response.status !== 409 && response.status !== 504) return null;
   const id = response.headers.get("X-KALKI-Run-ID");
-  return id && uuid.test(id) ? id : null;
+  return isRunUuid(id) ? id : null;
 }
 
-type Pending = { key: string; runId?: string };
 type Run = {
   run_id: string;
   execution: "lease_open" | "result_saved" | "needs_reconciliation";
@@ -18,23 +16,12 @@ type Run = {
   mode: "synthetic";
   events: RunEvent[];
 };
-function load(): Pending | null {
-  const raw = sessionStorage.getItem(storageKey);
-  if (raw === null) return null;
-  const parsed = JSON.parse(raw);
-  if (!parsed || typeof parsed.key !== "string" || !uuid.test(parsed.key) ||
-    (parsed.runId !== undefined && (typeof parsed.runId !== "string" || !uuid.test(parsed.runId)))) {
-    throw new Error("Invalid saved run reference.");
-  }
-  return { key: parsed.key, runId: parsed.runId };
-}
-
 export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
   const [initial] = useState(() => {
-    try { return { pending: load(), unavailable: false }; }
+    try { return { pending: loadRunReference(sessionStorage), unavailable: false }; }
     catch { return { pending: null, unavailable: true }; }
   });
-  const [pending, setPending] = useState(initial.pending);
+  const [pending, setPending] = useState<RunReference | null>(initial.pending);
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [run, setRun] = useState<Run | null>(null);
@@ -75,7 +62,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
         return;
       }
       const saved = startNew || !pending ? { key: crypto.randomUUID() } : pending;
-      try { sessionStorage.setItem(storageKey, JSON.stringify(saved)); }
+      try { saveRunReference(sessionStorage, saved); }
       catch { throw new Error("Cannot save the request key in this tab. Nothing was submitted."); }
       setPending(saved);
       const response = await request("/api/v1/chaos/execute", {
@@ -91,7 +78,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
         throw new Error("No run ID confirmed. Use the same request key to check or submit again.");
       const opened = { key: saved.key, runId };
       setPending(opened);
-      try { sessionStorage.setItem(storageKey, JSON.stringify(opened)); }
+      try { saveRunReference(sessionStorage, opened); }
       catch { setStorageWarning("Run ID could not be saved in this tab. After reload, use the same request key."); }
       await inspect(runId);
     } catch (error) {
