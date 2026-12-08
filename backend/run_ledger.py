@@ -6,11 +6,17 @@ import sqlite3
 import time
 from contextlib import closing
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any, Callable
 from uuid import uuid4
 
 OP = "chaos_execute"
 LEASE_SECONDS = 30
+
+
+class WorkerEvent(str, Enum):
+    STARTED = "worker_started"
+    RETURNED = "worker_returned"
 
 
 @dataclass(frozen=True)
@@ -71,17 +77,30 @@ class RunLedger:
             return Claim("claimed", rid)
 
     def record_gate_evaluated(self, key: str, run_id: str) -> bool:
-        """Persist a milestone without refreshing a lease or storing tool data."""
+        return self._record_milestone(key, run_id, "gate_evaluated", "claimed")
+
+    def record_worker_event(self, key: str, run_id: str, phase: WorkerEvent) -> bool:
+        """Record an inline synthetic worker milestone, not a result or heartbeat."""
+        if not isinstance(phase, WorkerEvent):
+            raise TypeError("Expected a WorkerEvent.")
+        predecessor = {
+            WorkerEvent.STARTED: "gate_evaluated",
+            WorkerEvent.RETURNED: WorkerEvent.STARTED.value,
+        }[phase]
+        return self._record_milestone(key, run_id, phase.value, predecessor)
+
+    def _record_milestone(self, key: str, run_id: str, kind: str, predecessor: str) -> bool:
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             now = self.clock()
             inserted = db.execute("""
               INSERT INTO chaos_run_events (run_id,kind,at)
-              SELECT r.run_id,'gate_evaluated',? FROM chaos_runs r JOIN idempotency_records i
+              SELECT r.run_id,?,? FROM chaos_runs r JOIN idempotency_records i
                 ON i.idempotency_key=r.request_key AND i.operation=?
               WHERE r.run_id=? AND r.request_key=? AND r.lease_until>? AND i.status='processing'
+                AND EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id AND e.kind=?)
               ON CONFLICT(run_id,kind) DO NOTHING
-            """, (now, OP, run_id, key, now)).rowcount
+            """, (kind, now, OP, run_id, key, now, predecessor)).rowcount
             return inserted == 1
 
     def complete(self, key: str, run_id: str, result: dict[str, Any]) -> bool:

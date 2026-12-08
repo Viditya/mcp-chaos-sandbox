@@ -46,7 +46,7 @@ try:  # Supports both ``uvicorn backend.main:app`` and tests importing from back
     from .memory_api import router as memory_router
     from .private_chat_api import router as private_chat_router
     from .model_studio import Studio, router as model_studio_router
-    from .run_ledger import RunLedger
+    from .run_ledger import RunLedger, WorkerEvent
 except ImportError:  # pragma: no cover - exercised by the legacy direct-module test layout.
     from auth import require_bearer_token
     from schemas import (
@@ -65,7 +65,7 @@ except ImportError:  # pragma: no cover - exercised by the legacy direct-module 
     from memory_api import router as memory_router
     from private_chat_api import router as private_chat_router
     from model_studio import Studio, router as model_studio_router
-    from run_ledger import RunLedger
+    from run_ledger import RunLedger, WorkerEvent
 
 
 gatekeeper = System1Gatekeeper(confidence_threshold=0.70, max_failures=2)
@@ -277,7 +277,13 @@ async def execute_sandbox_task(
 
 
     async def simulated_llm_tool_call() -> Dict[str, Any]:
-        return {
+        def record(phase: WorkerEvent) -> None:
+            if not ledger.record_worker_event(request.idempotency_key, claim.run_id, phase):
+                raise HTTPException(status_code=409, detail="Active worker milestone could not be recorded.",
+                                    headers=headers)
+
+        record(WorkerEvent.STARTED)
+        output = {
             "choices": [
                 {
                     "message": {
@@ -297,6 +303,8 @@ async def execute_sandbox_task(
             ],
             "value": 42.0,
         }
+        record(WorkerEvent.RETURNED)
+        return output
 
 
     status_code, payload, token_ratio, fault_fired = await execute_with_chaos_harness(
