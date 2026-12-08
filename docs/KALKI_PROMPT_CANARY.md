@@ -28,3 +28,42 @@ UI: select Local SLM, then opt in. The browser remembers just a random cohort
 ID for this tab when session storage is available; otherwise assignment is
 stable for the open Model Studio view. The token is never written to storage.
 Independent review, real-model evaluations and rollout are separate gates.
+
+## Paired local quality smoke test
+
+On a disposable loopback Studio with weight 10, run
+`python scripts/evaluate_prompt_canary.py` with the Studio bearer token in
+`SANDBOX_BEARER_TOKEN`. It uses fixed synthetic bilingual cases and compares
+both prompt versions on the exact same model. No hosted calls or traffic
+changes. The report separates exact-match quality, unavailable/truncated
+answers and local end-to-end median latency, split by language. The fixture
+count is deliberately small: this is a smoke test, not promotion evidence.
+
+### 2026-12-08 smoke result: hold rollout
+
+Measured through the real Studio API on baseline `33047e7`, with a disposable
+SQLite DB, four CPU threads, one local llama.cpp slot, context 2048, temperature
+0 and seed 42. Reasoning was disabled for Qwen3.5. Each model got six English
+and six Hindi fixtures, once per version in alternating order (48 local
+inferences). There were no hosted calls or paid reservations.
+
+| Local model | English stable → candidate | Hindi stable → candidate | Completed stable → candidate |
+|---|---|---|---|
+| Qwen2.5-0.5B Instruct | 4/6 → 4/6 | 0/6 → 0/6 | 12/12 → 12/12 |
+| Qwen3.5-0.8B | 6/6 → 4/6 | 1/6 → 0/6 | 11/12 → 12/12 |
+
+These are exact-format checks, not general accuracy. For example, the Hindi
+response “17 + 25 = 42” was correct arithmetic but failed “only the number.”
+Separately, Qwen3.5's English candidate said 32 for that sum (stable said 42),
+and both Qwen3.5 prompts incorrectly answered “हाँ” when the fixture said
+delivery was not verified. Qwen2.5 invented an orange count when the receipt
+had none. Qwen3.5's stable Hindi extraction hit the output limit; the candidate
+answered but still failed. More completed responses did not mean better output.
+
+Model weight SHA-256: Qwen2.5
+`74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db`;
+Qwen3.5 `57d1997790d1744fba5b40a7317df71ea5e2acee28c47e78f0cce39c0703f8cf`.
+No quality or latency generalization across workloads, prompts, or devices.
+Keep the pilot disabled. A broader run should separately score semantic
+correctness and format, and use deterministic app state for claims about
+delivery rather than a generated answer.
