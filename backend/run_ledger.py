@@ -1,0 +1,104 @@
+"""Durable status for the synthetic Chaos execution path, not external tools."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from contextlib import closing
+from dataclasses import dataclass
+from typing import Any, Callable
+from uuid import uuid4
+
+OP = "chaos_execute"
+LEASE_SECONDS = 30
+
+
+@dataclass(frozen=True)
+class Claim:
+    status: str
+    run_id: str | None = None
+    result: dict[str, Any] | None = None
+
+
+class RunLedger:
+    """Reuse the pre-existing replay record and commit its run evidence atomically."""
+
+    def __init__(self, path: str, clock: Callable[[], float] = time.time) -> None:
+        self.path, self.clock = path, clock
+        with closing(self._connect()) as db, db:
+            db.executescript("""
+              CREATE TABLE IF NOT EXISTS chaos_runs (
+                run_id TEXT PRIMARY KEY, request_key TEXT NOT NULL UNIQUE,
+                lease_until REAL NOT NULL
+              );
+              CREATE TABLE IF NOT EXISTS chaos_run_events (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                run_id TEXT NOT NULL REFERENCES chaos_runs(run_id),
+                kind TEXT NOT NULL, at REAL NOT NULL,
+                UNIQUE(run_id,kind)
+              );
+            """)
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(self.path, timeout=2)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        return conn
+
+    def claim(self, key: str, fingerprint: str) -> Claim:
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            now = self.clock()
+            existing = db.execute("""
+              SELECT i.request_hash,i.status,i.response_json,r.run_id,r.lease_until
+              FROM idempotency_records i LEFT JOIN chaos_runs r ON r.request_key=i.idempotency_key
+              WHERE i.operation=? AND i.idempotency_key=?
+            """, (OP, key)).fetchone()
+            if existing is not None:
+                if existing["request_hash"] != fingerprint:
+                    return Claim("conflict")
+                rid = existing["run_id"]
+                if existing["status"] == "completed":
+                    return Claim("replay", rid, json.loads(existing["response_json"]))
+                if rid is None or existing["lease_until"] <= now:
+                    return Claim("needs_reconciliation", rid)
+                return Claim("lease_open", rid)
+            rid = str(uuid4())
+            db.execute("INSERT INTO idempotency_records (operation,idempotency_key,request_hash,response_json,status,created_at) VALUES (?,?,?,?,?,?)",
+                       (OP, key, fingerprint, "{}", "processing", now))
+            db.execute("INSERT INTO chaos_runs VALUES (?,?,?)", (rid, key, now + LEASE_SECONDS))
+            db.execute("INSERT INTO chaos_run_events (run_id,kind,at) VALUES (?,?,?)", (rid, "claimed", now))
+            return Claim("claimed", rid)
+
+    def complete(self, key: str, run_id: str, result: dict[str, Any]) -> bool:
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            now = self.clock()
+            updated = db.execute("""
+              UPDATE idempotency_records SET response_json=?,status='completed'
+              WHERE operation=? AND idempotency_key=? AND status='processing'
+                AND EXISTS (SELECT 1 FROM chaos_runs WHERE run_id=? AND request_key=? AND lease_until>?)
+            """, (json.dumps(result), OP, key, run_id, key, now)).rowcount
+            if updated != 1:
+                return False
+            db.execute("INSERT INTO chaos_run_events (run_id,kind,at) VALUES (?,?,?)", (run_id, "result_saved", now))
+            return True
+
+    def status(self, run_id: str) -> dict[str, Any] | None:
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN")
+            row = db.execute("""
+              SELECT r.lease_until,i.status FROM chaos_runs r JOIN idempotency_records i
+                ON i.idempotency_key=r.request_key AND i.operation=?
+              WHERE r.run_id=?
+            """, (OP, run_id)).fetchone()
+            if row is None:
+                return None
+            now = self.clock()
+            execution = "result_saved" if row["status"] == "completed" else (
+                "lease_open" if row["lease_until"] > now else "needs_reconciliation"
+            )
+            events = db.execute("SELECT seq,kind,at FROM chaos_run_events WHERE run_id=? ORDER BY seq", (run_id,))
+            return {"run_id": run_id, "execution": execution, "delivery": "unknown",
+                    "lease_until": row["lease_until"], "events": [dict(e) for e in events],
+                    "mode": "synthetic"}

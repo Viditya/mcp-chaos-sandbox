@@ -10,7 +10,7 @@ export const App: React.FC = () => {
       <button type="button" aria-pressed={tab === 'studio'} className={tab === 'studio' ? '' : 'ks-secondary'} onClick={() => setTab('studio')}>Model Studio</button>
       <button type="button" aria-pressed={tab === 'chaos'} className={tab === 'chaos' ? '' : 'ks-secondary'} onClick={() => setTab('chaos')}>Chaos Monitor</button>
     </nav>
-    {tab === 'studio' ? <ModelStudio /> : <div style={{padding: '20px 10px'}}><ChaosBuilderCard apiBasePath="" githubHandle="Viditya" sandboxName="MCP Chaos Sandbox" /></div>}
+    {tab === 'studio' ? <ModelStudio /> : <div style={{padding: '20px 10px'}}><ChaosBuilderCard apiBasePath="" /></div>}
   </>;
 };
 export default App;

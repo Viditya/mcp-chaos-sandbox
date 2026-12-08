@@ -1,0 +1,76 @@
+"""Synthetic data only; no real provider or tool calls."""
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from memory_os import SQLiteMemory
+from run_ledger import RunLedger
+
+
+class TestRunLedger(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = str(Path(self.directory.name) / "run.db")
+        SQLiteMemory(self.path)
+        self.now = 100.0
+        self.ledger = RunLedger(self.path, lambda: self.now)
+
+    def test_concurrent_claim_once_and_replay(self):
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            claims = list(pool.map(lambda _: self.ledger.claim("key", "hash"), range(12)))
+        self.assertEqual(sum(c.status == "claimed" for c in claims), 1)
+        self.assertEqual({c.status for c in claims}, {"lease_open", "claimed"})
+        self.assertEqual(len({c.run_id for c in claims}), 1)
+        rid = claims[0].run_id
+        self.assertEqual(self.ledger.claim("key", "changed").status, "conflict")
+        self.assertTrue(self.ledger.complete("key", rid, {"secret": "not in status"}))
+        reopened = RunLedger(self.path, lambda: self.now)
+        self.assertEqual(reopened.claim("key", "hash").result, {"secret": "not in status"})
+        result = reopened.status(rid)
+        self.assertEqual(result["execution"], "result_saved")
+        self.assertEqual(result["delivery"], "unknown")
+        self.assertEqual([e["kind"] for e in result["events"]], ["claimed", "result_saved"])
+        self.assertNotIn("secret", str(result))
+        self.assertFalse(reopened.complete("key", rid, {}))
+
+    def test_interrupted_process_is_not_replayed(self):
+        subprocess.run([sys.executable, "-c",
+                        "from run_ledger import RunLedger; import os,sys;"
+                        "RunLedger(sys.argv[1],lambda:100).claim('key','hash');os._exit(9)",
+                        self.path], cwd=Path(__file__).parent, check=False)
+        rid = self.ledger.claim("key", "hash").run_id
+        self.assertEqual(self.ledger.status(rid)["execution"], "lease_open")
+        self.now = 131
+        self.assertEqual(self.ledger.claim("key", "hash").status, "needs_reconciliation")
+        self.assertEqual(self.ledger.status(rid)["execution"], "needs_reconciliation")
+        self.assertFalse(self.ledger.complete("key", rid, {"late":True}))
+
+    def test_atomic_completion_rolls_back_if_event_insert_fails(self):
+        rid = self.ledger.claim("key", "hash").run_id
+        with sqlite3.connect(self.path) as db:
+            db.execute("""CREATE TRIGGER test_reject_event BEFORE INSERT ON chaos_run_events
+                       WHEN NEW.kind = 'result_saved' BEGIN SELECT RAISE(ABORT, 'test'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.ledger.complete("key", rid, {"ok":True})
+        self.assertEqual(self.ledger.claim("key", "hash").status, "lease_open")
+        self.assertEqual(len(self.ledger.status(rid)["events"]), 1)
+
+    def test_legacy_replay_and_legacy_inflight(self):
+        memory = SQLiteMemory(self.path)
+        memory.claim_idempotency(operation="chaos_execute", idempotency_key="a", request_hash="hash")
+        memory.claim_idempotency(operation="chaos_execute", idempotency_key="b", request_hash="hash")
+        memory.complete_idempotency(operation="chaos_execute", idempotency_key="b", response={"old":True})
+        self.assertEqual(self.ledger.claim("a", "hash").status, "needs_reconciliation")
+        self.assertEqual(self.ledger.claim("b", "hash").result, {"old":True})
+        self.assertIsNone(self.ledger.status("never-created"))
+
+    def test_no_cross_run_completion(self):
+        a = self.ledger.claim("a", "hash")
+        b = self.ledger.claim("b", "hash")
+        self.assertFalse(self.ledger.complete("b", a.run_id, {"wrong":True}))
+        self.assertEqual(self.ledger.status(b.run_id)["execution"], "lease_open")

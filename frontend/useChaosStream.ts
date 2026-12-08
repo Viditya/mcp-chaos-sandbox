@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 
 export type FaultCategory = "none" | "crash" | "omission" | "value";
@@ -27,76 +27,40 @@ export interface TelemetryEventPayload {
 
 export function useChaosStream(apiBasePath: string, sessionId: string) {
   const [events, setEvents] = useState<TelemetryEventPayload[]>([]);
-  const [isStreaming, setIsStreaming] = useState<boolean>(false);
-  const [selectedStrategy, setSelectedStrategy] = useState<TriggerStrategy>("burst");
-  const [selectedFault, setSelectedFault] = useState<FaultCategory>("omission");
+  const [status, setStatus] = useState<"idle" | "playing" | "complete" | "interrupted">("idle");
+  const source = useRef<EventSource | null>(null);
 
-
-  const startChaosStream = useCallback(() => {
-    setIsStreaming(true);
-    setEvents([]);
-
-
-    const streamUrl = `${apiBasePath}/api/v1/chaos/stream?session_id=${encodeURIComponent(
-      sessionId
-    )}`;
-    const eventSource = new EventSource(streamUrl);
-
-
-    eventSource.onmessage = (event) => {
-      try {
-        const parsed: TelemetryEventPayload = JSON.parse(event.data);
-        setEvents((prev) => [...prev, parsed]);
-      } catch {
-        // Ignore malformed frame
-      }
-    };
-
-
-    eventSource.onerror = () => {
-      eventSource.close();
-      setIsStreaming(false);
-    };
-
-
-    return () => {
-      eventSource.close();
-      setIsStreaming(false);
-    };
+  useEffect(() => () => {
+    source.current?.close();
+    source.current = null;
   }, [apiBasePath, sessionId]);
 
-
-  // Compute pass@1 resilience & omission fault diagnostics
-  const totalCalls = events.length;
-  const totalFaultsFired = events.filter((e) => e.fault_injected).length;
-  const recoveredCalls = events.filter((e) => e.recovered).length;
-  const passAtOneRate =
-    totalCalls > 0 ? Math.round((recoveredCalls / totalCalls) * 100) : 100;
-
-
-  const hasOmissionSignature = events.some(
-    (e) => e.finish_reason === "length" && e.token_utilization_ratio >= 0.95
-  );
-
-
-  useEffect(() => {
-    return () => {
-      setIsStreaming(false);
+  const start = useCallback(() => {
+    if (source.current) return;
+    setEvents([]);
+    setStatus("playing");
+    const stream = new EventSource(
+      `${apiBasePath}/api/v1/chaos/stream?session_id=${encodeURIComponent(sessionId)}`
+    );
+    source.current = stream;
+    function finish(next: "complete" | "interrupted") {
+      if (source.current !== stream) return;
+      stream.close();
+      source.current = null;
+      setStatus(next);
+    }
+    stream.onmessage = (event) => {
+      if (source.current !== stream) return;
+      try {
+        const sample: TelemetryEventPayload = JSON.parse(event.data);
+        setEvents((prev) => [...prev, sample]);
+      } catch {
+        finish("interrupted");
+      }
     };
-  }, []);
+    stream.addEventListener("demo-complete", () => finish("complete"));
+    stream.onerror = () => finish("interrupted");
+  }, [apiBasePath, sessionId]);
 
-
-  return {
-    events,
-    isStreaming,
-    selectedStrategy,
-    selectedFault,
-    totalCalls,
-    totalFaultsFired,
-    passAtOneRate,
-    hasOmissionSignature,
-    setSelectedStrategy,
-    setSelectedFault,
-    startChaosStream,
-  };
+  return { events, status, start };
 }
