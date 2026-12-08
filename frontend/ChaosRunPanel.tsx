@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { getSavedReceipt, isRunEvent, RunReceipt, type RunEvent } from "./RunReceipt";
 
 const storageKey = "kalki.chaos.fixture.v1";
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -8,7 +9,7 @@ type Run = {
   execution: "lease_open" | "result_saved" | "needs_reconciliation";
   delivery: "unknown";
   mode: "synthetic";
-  events: Array<{ seq: number; kind: string; at: number }>;
+  events: RunEvent[];
 };
 function load(): Pending | null {
   const raw = sessionStorage.getItem(storageKey);
@@ -32,9 +33,10 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
   const [run, setRun] = useState<Run | null>(null);
   const [message, setMessage] = useState("");
   const [storageWarning, setStorageWarning] = useState("");
+  const receipt = run ? getSavedReceipt(run) : null;
   const labels = {
     lease_open: "Lease open. Worker activity not confirmed.",
-    result_saved: "Result saved.",
+    result_saved: receipt ? "Result saved by server." : "Result save evidence is incomplete. Check this run again.",
     needs_reconciliation: "Interrupted or unconfirmed. Needs reconciliation.",
   };
 
@@ -52,8 +54,8 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     if (response.status === 401 || response.status === 403) throw new Error("Check your sandbox token.");
     if (!response.ok) throw new Error("Saved run status is unavailable. No new run was started.");
     const result: Run = await response.json();
-    if (result.run_id !== runId || result.mode !== "synthetic" || !Object.prototype.hasOwnProperty.call(labels, result.execution)
-      || result.delivery !== "unknown" || !Array.isArray(result.events)) throw new Error("Unexpected run status response.");
+    if (!result || result.run_id !== runId || result.mode !== "synthetic" || !Object.prototype.hasOwnProperty.call(labels, result.execution)
+      || result.delivery !== "unknown" || !Array.isArray(result.events) || !result.events.every(isRunEvent)) throw new Error("Unexpected run status response.");
     setRun(result);
   }
   async function act(startNew = false) {
@@ -101,7 +103,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
         onClick={() => void act()}>
         {pending?.runId ? "Check saved run" : pending ? "Retry same fixture" : "Start tracked fixture"}
       </button>
-      {run?.execution === "result_saved" && !storageWarning && <button type="button"
+      {receipt && !storageWarning && <button type="button"
         disabled={busy || !token.trim()} onClick={() => void act(true)}>Start new fixture</button>}
     </div>
     <p role="status">{initial.unavailable ? "Run references unavailable in this tab. Nothing was submitted." :
@@ -110,9 +112,9 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     {storageWarning && <p role="alert">{storageWarning}</p>}
     {pending?.runId && <p>Run ID: <code style={{ overflowWrap: "anywhere" }}>{pending.runId}</code></p>}
     {run && <>
-      <p>Delivery: not verified.</p>
+      <RunReceipt receipt={receipt} />
       <ol>{run.events.map(event => <li key={event.seq}>{event.kind === "claimed" ? "Claim recorded" :
-        event.kind === "result_saved" ? "Result committed" : "Other server event"}
+        event.kind === "result_saved" ? (receipt ? "Result committed" : "Unconfirmed save event") : "Other server event"}
         {" · "}{new Date(event.at * 1000).toLocaleString()}</li>)}</ol>
     </>}
   </section>;

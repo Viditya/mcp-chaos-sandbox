@@ -65,3 +65,12 @@ board, an MCP integration test, or a delivery receipt.
 - For a future board: require worker assignment, actual lifecycle events,
   blockers and artifact evidence tied to a persistent parent run before
   labeling anything as running or complete.
+
+### Batch 6: dashboard receipt, not external delivery
+
+Render a local-save receipt only when the same authenticated synthetic run
+reports `result_saved` and exactly one valid `result_saved` event. Include
+the server event number and time. A mismatch stays unconfirmed and does not
+offer a fresh run. External delivery remains unverified; HTTP success,
+a lease, a model answer or a browser storage entry cannot verify it.
+Use the existing status route; no API changes, migrations or external calls.
