@@ -114,3 +114,30 @@ class TestRunLedger(unittest.TestCase):
         self.assertEqual([e["kind"] for e in evidence["events"]],
                          ["claimed", "gate_evaluated", "worker_started"])
         self.assertEqual([e["kind"] for e in self.ledger.status(b.run_id)["events"]], ["claimed"])
+
+    def test_deadline_fences_only_its_run_even_after_clock_moves_backward(self):
+        from run_ledger import WorkerEvent
+
+        claimed = self.ledger.claim("timed", "hash")
+        peer = self.ledger.claim("peer", "hash")
+        rid = claimed.run_id
+        self.assertFalse(self.ledger.record_deadline("timed", rid))
+        self.assertTrue(self.ledger.record_gate_evaluated("timed", rid))
+        self.assertTrue(self.ledger.record_worker_event("timed", rid, WorkerEvent.STARTED))
+        self.assertFalse(self.ledger.record_deadline("peer", rid))
+        self.now = 105
+        self.assertTrue(self.ledger.record_deadline("timed", rid))
+        self.now = 101
+        reopened = RunLedger(self.path, lambda: self.now)
+        self.assertFalse(reopened.record_deadline("timed", rid))
+        self.assertFalse(reopened.record_worker_event("timed", rid, WorkerEvent.RETURNED))
+        self.assertFalse(reopened.complete("timed", rid, {}))
+        self.assertEqual(reopened.claim("timed", "hash").status, "needs_reconciliation")
+        self.assertEqual(reopened.claim("timed", "changed").status, "conflict")
+        status = reopened.status(rid)
+        self.assertEqual(status["execution"], "needs_reconciliation")
+        self.assertEqual(status["lease_until"], 105)
+        self.assertEqual([e["kind"] for e in status["events"]].count("execution_deadline_reached"), 1)
+        self.assertEqual(reopened.status(peer.run_id)["execution"], "lease_open")
+        self.assertTrue(reopened.complete("peer", peer.run_id, {}))
+        self.assertFalse(reopened.record_deadline("peer", peer.run_id))

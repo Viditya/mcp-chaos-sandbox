@@ -87,3 +87,18 @@ test("sequence, not the wall clock, orders evidence and tolerates unknown later 
   assert.match(renderWorker(input), /Worker return recorded/);
   assert.doesNotMatch(renderWorker(input), /future_event/);
 });
+
+test("a 504 only provides a handle to inspect; it does not provide a save receipt", async () => {
+  const { getRunIdForInspection } = await vite.ssrLoadModule("/ChaosRunPanel.tsx");
+  const id = "a11e4ccd-cc12-4bfa-8032-2433f6c91042";
+  const reply = (status, value) => new Response(null, { status, ...(value && {
+    headers: { "X-KALKI-Run-ID": value },
+  }) });
+  assert.equal(getRunIdForInspection(reply(504, id)), id);
+  assert.equal(getRunIdForInspection(reply(504)), null);
+  assert.equal(getRunIdForInspection(reply(504, "invalid")), null);
+  assert.equal(getRunIdForInspection(reply(503, id)), null);
+  const deadline = { seq: 3, kind: "execution_deadline_reached", at: saved.at + 5 };
+  assert.equal(getSavedReceipt({ execution: "needs_reconciliation", events: [claim, deadline] }), null);
+  assert.equal(getSavedReceipt({ ...run, events: [claim, saved, deadline] }), null);
+});

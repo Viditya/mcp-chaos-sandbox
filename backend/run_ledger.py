@@ -56,7 +56,9 @@ class RunLedger:
             db.execute("BEGIN IMMEDIATE")
             now = self.clock()
             existing = db.execute("""
-              SELECT i.request_hash,i.status,i.response_json,r.run_id,r.lease_until
+              SELECT i.request_hash,i.status,i.response_json,r.run_id,r.lease_until,
+                     EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id
+                             AND e.kind='execution_deadline_reached') AS deadline_reached
               FROM idempotency_records i LEFT JOIN chaos_runs r ON r.request_key=i.idempotency_key
               WHERE i.operation=? AND i.idempotency_key=?
             """, (OP, key)).fetchone()
@@ -66,7 +68,7 @@ class RunLedger:
                 rid = existing["run_id"]
                 if existing["status"] == "completed":
                     return Claim("replay", rid, json.loads(existing["response_json"]))
-                if rid is None or existing["lease_until"] <= now:
+                if rid is None or existing["deadline_reached"] or existing["lease_until"] <= now:
                     return Claim("needs_reconciliation", rid)
                 return Claim("lease_open", rid)
             rid = str(uuid4())
@@ -99,9 +101,29 @@ class RunLedger:
                 ON i.idempotency_key=r.request_key AND i.operation=?
               WHERE r.run_id=? AND r.request_key=? AND r.lease_until>? AND i.status='processing'
                 AND EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id AND e.kind=?)
+                AND NOT EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id
+                                AND e.kind='execution_deadline_reached')
               ON CONFLICT(run_id,kind) DO NOTHING
             """, (kind, now, OP, run_id, key, now, predecessor)).rowcount
             return inserted == 1
+
+    def record_deadline(self, key: str, run_id: str) -> bool:
+        """Fence completion and record a server deadline together; never extend a lease."""
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            now = self.clock()
+            inserted = db.execute("""
+              INSERT INTO chaos_run_events (run_id,kind,at)
+              SELECT r.run_id,'execution_deadline_reached',? FROM chaos_runs r
+              JOIN idempotency_records i ON i.idempotency_key=r.request_key AND i.operation=?
+              WHERE r.run_id=? AND r.request_key=? AND i.status='processing'
+                AND EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id AND e.kind='gate_evaluated')
+              ON CONFLICT(run_id,kind) DO NOTHING
+            """, (now, OP, run_id, key)).rowcount
+            if inserted != 1:
+                return False
+            db.execute("UPDATE chaos_runs SET lease_until=MIN(lease_until,?) WHERE run_id=?", (now, run_id))
+            return True
 
     def complete(self, key: str, run_id: str, result: dict[str, Any]) -> bool:
         with closing(self._connect()) as db, db:
@@ -110,7 +132,9 @@ class RunLedger:
             updated = db.execute("""
               UPDATE idempotency_records SET response_json=?,status='completed'
               WHERE operation=? AND idempotency_key=? AND status='processing'
-                AND EXISTS (SELECT 1 FROM chaos_runs WHERE run_id=? AND request_key=? AND lease_until>?)
+                AND EXISTS (SELECT 1 FROM chaos_runs r WHERE r.run_id=? AND r.request_key=? AND r.lease_until>?
+                            AND NOT EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id
+                                            AND e.kind='execution_deadline_reached'))
             """, (json.dumps(result), OP, key, run_id, key, now)).rowcount
             if updated != 1:
                 return False
@@ -121,7 +145,10 @@ class RunLedger:
         with closing(self._connect()) as db, db:
             db.execute("BEGIN")
             row = db.execute("""
-              SELECT r.lease_until,i.status FROM chaos_runs r JOIN idempotency_records i
+              SELECT r.lease_until,i.status,
+                     EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id
+                             AND e.kind='execution_deadline_reached') AS deadline_reached
+              FROM chaos_runs r JOIN idempotency_records i
                 ON i.idempotency_key=r.request_key AND i.operation=?
               WHERE r.run_id=?
             """, (OP, run_id)).fetchone()
@@ -129,7 +156,7 @@ class RunLedger:
                 return None
             now = self.clock()
             execution = "result_saved" if row["status"] == "completed" else (
-                "lease_open" if row["lease_until"] > now else "needs_reconciliation"
+                "lease_open" if not row["deadline_reached"] and row["lease_until"] > now else "needs_reconciliation"
             )
             events = db.execute("SELECT seq,kind,at FROM chaos_run_events WHERE run_id=? ORDER BY seq", (run_id,))
             return {"run_id": run_id, "execution": execution, "delivery": "unknown",

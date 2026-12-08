@@ -199,6 +199,9 @@ async def register_mcp_tool(
 
 
 
+SYNTHETIC_DEADLINE_SECONDS = 5.0
+
+
 def _run_ledger() -> RunLedger:
     memory = _memory_db()
     ledger = getattr(app.state, "run_ledger", None)
@@ -307,9 +310,24 @@ async def execute_sandbox_task(
         return output
 
 
-    status_code, payload, token_ratio, fault_fired = await execute_with_chaos_harness(
-        simulated_llm_tool_call
-    )
+    # Keep the harness in this task so its ContextVar counters remain observable.
+    loop = asyncio.get_running_loop()
+    deadline_at = loop.time() + SYNTHETIC_DEADLINE_SECONDS
+    deadline = asyncio.timeout_at(deadline_at)
+    try:
+        async with deadline:
+            status_code, payload, token_ratio, fault_fired = await execute_with_chaos_harness(
+                simulated_llm_tool_call
+            )
+    except TimeoutError:
+        if not deadline.expired():
+            raise
+    if deadline.expired() or loop.time() >= deadline_at:
+        if not ledger.record_deadline(request.idempotency_key, claim.run_id):
+            raise HTTPException(status_code=409, detail="Execution deadline could not be recorded. Check run status.",
+                                headers=headers)
+        raise HTTPException(status_code=504, detail="Synthetic execution deadline reached; no result committed.",
+                            headers=headers)
     calls, fires = get_task_chaos_counters()
     choice = payload.get("choices", [{}])[0]
     finish_reason = choice.get("finish_reason", "stop")
