@@ -214,3 +214,28 @@ blocked, do not start work. The Studio pilot
 stores only a UUID, not a token, and is unchanged. Use synthetic regression
 fixtures for request validation and browser-storage serialization. Browser
 credential managers and actual mobile behavior are outside this check.
+
+### Batch 18: reconnect after a slow or dropped browser response
+
+Baseline: `63b945f`. Keep the same request key when a response is delayed
+or lost. Browser offline means no new submission; an online event alone
+must not resend anything. Show timeout and transport interruption separately
+from a server run state. Use an AbortController watchdog for fetch and response
+reading rather than relying on static AbortSignal.timeout support. After reload
+the token is empty; if the run ID is known, check it with GET only.
+Prevent overlapping taps while an action is in flight and keep controls
+visible and large enough to tap on a narrow screen.
+
+Acceptance: on a 360 px browser viewport, keep the run controls within the
+viewport, with 44 px buttons. Delay the real synthetic POST response after
+the server commits, observe timeout, then simulate offline and reconnect.
+No additional requests without a tap. Reload, enter the token, retry the
+same key, and lose a GET response. Recover the saved run with GET only
+and confirm exactly one stored result and no delivery claim. No hosted
+models or external tools. This is browser emulation, not a physical phone
+or background resume test. Rollback: keep the same resume storage key.
+
+Run the browser check after building the frontend:
+`PYTHON_BIN=.venv/bin/python node scripts/check_small_screen_reconnect.mjs`.
+It needs Playwright and Chromium installed separately and starts its own
+temporary loopback server; it cannot target a deployed instance.

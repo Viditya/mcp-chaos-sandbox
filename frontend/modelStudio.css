@@ -11,3 +11,7 @@ body{margin:0;background:#080e19;color:#eaf1ff;font-family:system-ui,-apple-syst
 .ks-actions{display:flex;gap:8px;flex-wrap:wrap}.ks button{background:#74ebd5;color:#10241f;border:1px solid #74ebd5;padding:10px 14px;border-radius:8px;font-weight:750;cursor:pointer}.ks button.ks-secondary{background:transparent;color:#dce7f7;border-color:#465974}.ks button:disabled{opacity:.5;cursor:not-allowed}
 .ks :focus-visible{outline:2px solid #74ebd5;outline-offset:3px}.ks-note,.ks-providers span,.ks-results li span{color:#b5c4db;font-size:.86rem}.ks-providers{list-style:none;padding:0}.ks-providers li{display:grid;gap:4px;padding:10px 0;border-bottom:1px solid #2a3d58;overflow-wrap:anywhere}.ks dt{color:#b5c4db;font-size:.84rem}.ks dd{margin:5px 0 12px;font-variant-numeric:tabular-nums}.ks-results{margin-top:16px}.ks-results li{margin:5px 0}.ks-results li b{display:inline-block;min-width:100px}.ks-answer{white-space:pre-wrap;overflow-wrap:anywhere}.ks-error{color:#ffb4b4}
 @media(max-width:660px){.ks-layout{grid-template-columns:minmax(0,1fr)}.ks-form-row{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:480px){
+  .ks-run-actions{display:grid;grid-template-columns:minmax(0,1fr)}
+  .ks-run-actions button,.ks-run-actions input{min-height:44px}
+}
