@@ -52,10 +52,10 @@ uvicorn.run("backend.main:app", host="127.0.0.1", port=0, log_level="info", acce
 
 
 @contextmanager
-def server(tmp_path, env, mode):
+def server(tmp_path, env, mode, *, root=ROOT, start=START):
     log_path = tmp_path / f"{mode}.log"
     with log_path.open("wb") as log:
-        process = subprocess.Popen([sys.executable, "-c", START, mode], cwd=ROOT, env=env,
+        process = subprocess.Popen([sys.executable, "-c", start, mode], cwd=root, env=env,
                                    stdout=log, stderr=subprocess.STDOUT)
         try:
             deadline = time.monotonic() + 18
