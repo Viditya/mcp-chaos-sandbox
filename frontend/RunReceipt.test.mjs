@@ -102,3 +102,23 @@ test("a 504 only provides a handle to inspect; it does not provide a save receip
   assert.equal(getSavedReceipt({ execution: "needs_reconciliation", events: [claim, deadline] }), null);
   assert.equal(getSavedReceipt({ ...run, events: [claim, saved, deadline] }), null);
 });
+
+test("resume storage keeps only the request and run IDs and scrubs extra fields", async () => {
+  const { loadRunReference, saveRunReference } = await vite.ssrLoadModule("/runReference.ts");
+  const key = "a11e4ccd-cc12-4bfa-8032-2433f6c91042";
+  const runId = "dbaec6b2-bda2-4fbe-a136-342d9562f719";
+  const expected = { key, runId };
+  const withExtras = { ...expected, token: "synthetic-token", prompt: "synthetic-private-text" };
+  let raw = JSON.stringify(withExtras);
+  const storage = { getItem: () => raw, setItem: (_, value) => { raw = value; } };
+  assert.deepEqual(loadRunReference(storage), expected);
+  assert.equal(raw, JSON.stringify(expected));
+  saveRunReference(storage, withExtras);
+  assert.equal(raw, JSON.stringify(expected));
+  raw = JSON.stringify({ key, runId: "invalid", token: "synthetic-token" });
+  assert.throws(() => loadRunReference(storage), /Invalid saved run reference/);
+  raw = JSON.stringify(withExtras);
+  assert.throws(() => loadRunReference({
+    getItem: () => raw, setItem: () => { throw new Error("Storage blocked"); },
+  }), /Storage blocked/);
+});

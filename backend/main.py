@@ -130,14 +130,13 @@ app.include_router(model_studio_router)
 
 
 @app.exception_handler(RequestValidationError)
-async def validation_exception_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
-    # Never echo submitted payloads in validation responses; chat exports may contain private data.
-    safe_errors = []
-    for error in exc.errors():
-        safe_error = dict(error)
-        safe_error.pop("input", None)
-        safe_errors.append(safe_error)
-    return JSONResponse(status_code=422, content={"detail": safe_errors})
+async def validation_exception_handler(_request: Request, _exc: RequestValidationError) -> JSONResponse:
+    # Do not serialize validator input, context, field paths, or exception text.
+    # Some routes receive private exports and credentials must not appear in error responses.
+    return JSONResponse(status_code=422, headers={"Cache-Control": "no-store"},
+                        content={"detail": [{"type": "invalid_request", "msg": "Request validation failed."}]})
+
+
 def _memory_db() -> SQLiteMemory:
     store = getattr(app.state, "memory_sqlite", None)
     if store is None:

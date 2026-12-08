@@ -196,3 +196,21 @@ Acceptance: list tools through the real stdio client, enforce default
 denial of writes, verify authorized operator tools remain available,
 and rerun the isolated read-only smoke test. Rollback: trusted local
 writers may explicitly select the operator profile; do not widen defaults.
+
+### Batch 16: bounded validation responses and token-free resume storage
+
+Baseline: `e3cb4ce`. Replace request-validation responses with a fixed
+error envelope and `Cache-Control: no-store`. Field paths, submitted data,
+exception contexts and free-text validator messages are not response fields.
+Keep HTTP 422 and a detail list; successful responses and explicitly
+authored domain errors retain their contract. The input remains available
+to request processing; this is not a provider/logging/retention audit.
+
+Keep browser tokens in component memory. The resume helper stores only the
+random request key and optional server run UUID. Parse both fields
+strictly; scrub additional fields from an otherwise recoverable legacy
+object, or block submission if the reference cannot be safely recovered. If storage is
+blocked, do not start work. The Studio pilot
+stores only a UUID, not a token, and is unchanged. Use synthetic regression
+fixtures for request validation and browser-storage serialization. Browser
+credential managers and actual mobile behavior are outside this check.
