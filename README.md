@@ -43,7 +43,7 @@ flowchart TD
         direction TB
         Proxy["Out-of-Band Auth Proxy<br/>(Raw Keys Never Enter MicroVM)"]
         
-        subgraph ASGI["FastAPI + FastMCP Merged ASGI Lifespan"]
+        subgraph ASGI["FastAPI HTTP service"]
             Gatekeeper["System-1 Gatekeeper<br/>- 70% Confidence Threshold<br/>- 2-Strike Loop Breaker"]
             MCP38["MCP-38 Hardening Gate<br/>- Tool Poisoning Filter"]
             Harness["AgentChaos Fault Harness<br/>- Crash (500)<br/>- Omission (30% trunc)<br/>- Value Corruptions"]
@@ -93,6 +93,12 @@ The local evidence index is a separate SQLite FTS5 store sharing the memory data
 ### 1. System-1 Confidence Gatekeeper & 2-Strike Loop Breaker
 * **Confidence Floor:** Requests scoring $<0.70$ are routed to deterministic clarification fallbacks without invoking expensive LLM turns.
 * **Circuit Breaker:** Tracks consecutive failures per session ID. If two consecutive failures occur (`status >= 500`, `finish_reason == length`, or malformed payload), the circuit trips and executes deterministic fallback routing.
+
+To verify the separate local MCP transport, run `python -m scripts.probe_mcp_fixture`
+from the repository root. It launches the real Memory OS stdio entry point with a
+temporary synthetic SQLite index and checks initialization, tools listing, and one
+read-only search. It neither tests nor configures a remote connector. HTTP
+`/health` reports process liveness, not a negotiated MCP session.
 
 ### 2. MCP-38 Docstring Poisoning Protection
 Adversarial MCP servers can manipulate tool docstrings to hijack agent execution. The `ToolMetadataContract` strictly validates tool definitions:
@@ -149,7 +155,7 @@ cd mcp-chaos-sandbox
 docker compose up --build
 ```
 * Dashboard & Telemetry: `http://localhost:8000`
-* OpenAPI / FastMCP Docs: `http://localhost:8000/docs`
+* HTTP OpenAPI docs: `http://localhost:8000/docs`
 
 ---
 
@@ -185,7 +191,7 @@ docker compose up --build
    pytest backend/ -v
    ```
 
-5. **Start the FastAPI + FastMCP ASGI server:**
+5. **Start the FastAPI HTTP server:**
    ```bash
    uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
    ```

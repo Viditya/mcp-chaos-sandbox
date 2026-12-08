@@ -157,3 +157,21 @@ This does not prove external cancellation, bound synchronous blocking
 code or non-cooperative cleanup, or provide a manual Stop API. No live
 execution or routing change. Rollback: revert the route/UI; closed leases
 remain closed and legacy readers still report reconciliation.
+
+### Batch 14: verify the local MCP transport without claiming live readiness
+
+Baseline: `0bda426`. FastAPI process startup is not evidence of an MCP
+session; the HTTP health route must not report `mcp_session_ready=true`
+without a real connection. Keep the legacy key (false), and describe the
+separate stdio entry point as not checked by HTTP. Keep process liveness
+and optional-service readiness independent.
+
+Add an offline smoke command that starts the existing Memory OS stdio
+server against a new temporary synthetic SQLite database. Negotiate
+MCP initialize, enumerate tools, then call only `search_documents` with
+a fixed namespace and data. Validate server identity, tool contract and
+the returned document ID, namespace and content hash. Fail closed on
+missing or mismatched evidence; bound the round trips. Do not launch
+tools from metadata, use ambient database settings, call paid providers,
+integrate a remote connector or promote fixture success into HTTP health.
+Rollback: the probe can be removed independently; retain truthful health.

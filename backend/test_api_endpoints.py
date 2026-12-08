@@ -254,3 +254,13 @@ def test_synthetic_deadline_records_stop_without_commit_or_retry(tmp_path, monke
         "execution_deadline_reached",
     ]
     assert not main._run_ledger().complete(payload["idempotency_key"], rid, {"late": True})
+
+
+def test_http_startup_does_not_count_as_mcp_handshake(tmp_path, monkeypatch):
+    monkeypatch.setenv("KALKI_MEMORY_DB", str(tmp_path / "http-only.db"))
+    monkeypatch.delenv("QDRANT_URL", raising=False)
+    with TestClient(app) as started:
+        health = started.get("/health").json()
+        assert health["status"] == "healthy"
+        assert health["mcp_session_ready"] is False
+        assert health["mcp"] == {"transport": "stdio", "status": "not_checked_by_http"}
