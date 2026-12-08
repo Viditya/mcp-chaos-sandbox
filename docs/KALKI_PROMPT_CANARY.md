@@ -88,3 +88,19 @@ quantity is a distractor, not evidence of delivery. Score bare ISO dates,
 numeric responses and the requested missing-data sentinel separately from
 format. Leave ambiguous prose for review. Report holdout results separately;
 neither suite authorizes rollout. No production setting or prompt changes.
+
+### Batch 5: advisory gate, no automatic rollout
+
+Run `python scripts/assess_prompt_canary.py <report.json>` on one saved report
+from an approved local evaluation, never on unauthenticated production logs.
+It cannot change traffic or configuration. Separate candidate critical
+incorrect answers (block) from unresolved critical answers (hold). Treat
+known delivery verification, delivery date and delivered quantity fixtures
+as critical, including when the report does not label them. Curated future
+fixtures may provide a matching severity on both rows. For each language
+require 30 distinct scored stable/candidate pairs, at least 10 critical pairs,
+90% candidate semantic correctness over all pairs, and no semantic regression.
+Unanswered and review rows cannot inflate the denominator for minimum
+coverage or the numerator for correctness. Report-only result: block, hold,
+or ready for human review (not approved). These are initial policy thresholds,
+not a statistical or deployment guarantee. No production flag is touched.
