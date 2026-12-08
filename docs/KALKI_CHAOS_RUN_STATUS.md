@@ -94,3 +94,15 @@ without executing a second time. Changing the payload under that key must
 return a conflict without the ID. After release, requests across both
 processes replay the same saved result; event counts remain one claim and one
 save. This checks shared SQLite only, not a cross-host or live-tool guarantee.
+
+### Batch 10: confirmed milestone versus open lease
+
+Baseline: `924b40a`. Record `gate_evaluated` only after the synthetic
+request gate returns, only for the matching active claim and without
+extending its lease. The event contains only its kind, sequence and
+timestamp. Display it as a finished step, not a running worker, heartbeat,
+successful tool call or delivery. Retrying the same request must not add
+another milestone. Older runs can legitimately lack this event.
+A crashed worker can leave a confirmed gate step but no saved result;
+the lease still expires to reconciliation. No scheduler or deployment change.
+Rollback: revert the route and label; historical event rows remain readable.

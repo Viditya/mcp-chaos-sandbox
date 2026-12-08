@@ -182,4 +182,4 @@ def test_fixed_dashboard_fixture_replays_after_reopening_storage(tmp_path, monke
     status = client.get(f"/api/v1/runs/{run_id}", headers=AUTH_HEADERS).json()
     assert status["execution"] == "result_saved"
     assert status["delivery"] == "unknown"
-    assert [event["kind"] for event in status["events"]] == ["claimed", "result_saved"]
+    assert [event["kind"] for event in status["events"]] == ["claimed", "gate_evaluated", "result_saved"]
