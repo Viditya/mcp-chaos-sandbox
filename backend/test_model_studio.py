@@ -253,3 +253,58 @@ def test_live_pilot_rejects_non_loopback_local_provider(sandbox, monkeypatch):
         r = web.post(RUN, headers=HEADERS, json=payload(route="local", mode="live", pilot_session_id=str(uuid4())))
         assert r.status_code == 422
     generate.assert_not_called()
+
+
+def test_misconfigured_local_route_stays_off_network_without_hosted_consent(sandbox, monkeypatch):
+    monkeypatch.setenv("KALKI_LOCAL_MODEL", "fixture-local")
+    monkeypatch.setenv("KALKI_LOCAL_BASE_URL", "https://example.invalid/v1")
+    monkeypatch.setenv("KALKI_FREE_MODEL", "fixture:free")
+    monkeypatch.setenv("KALKI_FREE_API_KEY", "fixture-free-key")
+    configure_paid(monkeypatch)
+    generate = AsyncMock(return_value="Synthetic free result.")
+    monkeypatch.setattr(ms.Studio, "generate", generate)
+
+    with TestClient(app) as web:
+        status = web.get(STATUS, headers=HEADERS).json()
+        assert status["providers"]["local"] is None
+        denied = web.post(RUN, headers=HEADERS, json=payload(mode="live")).json()
+        assert denied["selected"] is None
+        assert [row["status"] for row in denied["attempts"]] == [
+            "local_endpoint_rejected", "remote_not_allowed", "remote_not_allowed",
+        ]
+        generate.assert_not_awaited()
+
+        consented = web.post(RUN, headers=HEADERS, json=payload(mode="live", allow_remote=True)).json()
+        assert consented["selected"] == "free"
+        assert [row["status"] for row in consented["attempts"]] == ["local_endpoint_rejected", "answered"]
+        assert consented["reserved_usd_micros"] == 0
+        assert web.get(STATUS, headers=HEADERS).json()["reserved_5h"] == 0
+    generate.assert_awaited_once()
+    assert generate.await_args.args[0].tier == "free"
+
+
+@pytest.mark.parametrize("field,value", [("allow_remote", "true"), ("allow_paid", 1)])
+def test_model_studio_requires_explicit_boolean_cost_consent(sandbox, monkeypatch, field, value):
+    configure_paid(monkeypatch)
+    generate = AsyncMock(return_value="Synthetic result.")
+    monkeypatch.setattr(ms.Studio, "generate", generate)
+    with TestClient(app) as web:
+        request = payload(mode="live", route="paid", allow_remote=True, allow_paid=True)
+        request[field] = value
+        assert web.post(RUN, headers=HEADERS, json=request).status_code == 422
+        assert web.get(STATUS, headers=HEADERS).json()["reserved_5h"] == 0
+    generate.assert_not_awaited()
+
+
+@pytest.mark.parametrize("window,cap5,cap7", [(18000, "1000", "3000"), (604800, "1000", "1000")])
+def test_budget_window_never_releases_fractional_reservation_early(sandbox, monkeypatch, window, cap5, cap7):
+    configure_paid(monkeypatch, five=cap5, week=cap7)
+    studio = ms.Studio(os.environ["KALKI_MEMORY_DB"])
+    begin = 1_000_000
+    now = begin + 0.9
+    monkeypatch.setattr(ms.time, "time", lambda: now)
+    assert studio.reserve(uuid4()) is None
+    now = begin + window + 0.1
+    assert studio.reserve(uuid4()) == "budget_exhausted"
+    now = begin + window + 1
+    assert studio.reserve(uuid4()) is None

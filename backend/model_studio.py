@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import math
 import os
 import sqlite3
 import time
@@ -11,7 +12,6 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal, TypedDict
-from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx2 as httpx
@@ -21,7 +21,7 @@ from langchain_openai import ChatOpenAI
 from langgraph.graph import END, START, StateGraph
 from langsmith import tracing_context
 from starlette.concurrency import run_in_threadpool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 try:
     from .auth import require_bearer_token
@@ -47,6 +47,18 @@ def positive_int(name: str) -> int:
         return 0
 
 
+def loopback_base_url(value: str) -> str | None:
+    """Normalize with the same URL parser used for model dispatch."""
+    try:
+        endpoint = httpx.URL(value)
+    except (ValueError, httpx.InvalidURL):
+        return None
+    if (endpoint.scheme not in {"http", "https"} or endpoint.host not in {"127.0.0.1", "::1"}
+            or endpoint.userinfo or endpoint.query or endpoint.fragment):
+        return None
+    return str(endpoint)
+
+
 @dataclass(frozen=True)
 class Provider:
     tier: Tier
@@ -62,8 +74,8 @@ class Run(BaseModel):
     prompt: str = Field(min_length=1, max_length=2048)
     mode: Literal["simulate", "live"] = "simulate"
     route: Literal["auto", "local", "free", "paid"] = "auto"
-    allow_remote: bool = False
-    allow_paid: bool = False
+    allow_remote: StrictBool = False
+    allow_paid: StrictBool = False
     simulate_unavailable: list[Tier] = Field(default_factory=list, max_length=3)
 
 
@@ -94,9 +106,13 @@ class Studio:
         free = os.getenv("KALKI_FREE_MODEL", "").strip()
         paid = os.getenv("KALKI_PAID_MODEL", "").strip()
         self.providers: dict[Tier, Provider] = {}
+        self.local_endpoint_rejected = False
         if local:
-            # Operator-controlled endpoint only; never sourced from a request.
-            self.providers["local"] = Provider("local", local, os.getenv("KALKI_LOCAL_BASE_URL", "http://127.0.0.1:8001/v1"), os.getenv("KALKI_LOCAL_API_KEY") or "local-not-a-secret")
+            url = loopback_base_url(os.getenv("KALKI_LOCAL_BASE_URL", "http://127.0.0.1:8001/v1"))
+            if url is None:
+                self.local_endpoint_rejected = True
+            else:
+                self.providers["local"] = Provider("local", local, url, os.getenv("KALKI_LOCAL_API_KEY") or "local-not-a-secret")
         if free.endswith(":free") and os.getenv("KALKI_FREE_API_KEY"):
             self.providers["free"] = Provider("free", free, FREE_URL, os.environ["KALKI_FREE_API_KEY"])
         self.budget = (positive_int("KALKI_PAID_RESERVE_USD_MICROS"), positive_int("KALKI_5H_USD_MICROS"), positive_int("KALKI_WEEK_USD_MICROS"))
@@ -137,14 +153,7 @@ class Studio:
 
     def loopback_provider(self) -> bool:
         provider = self.providers.get("local")
-        if provider is None:
-            return False
-        try:
-            endpoint = urlsplit(provider.url)
-            return (endpoint.scheme in {"http", "https"} and endpoint.username is None
-                    and endpoint.hostname in {"127.0.0.1", "::1", "localhost"})
-        except ValueError:
-            return False
+        return provider is not None and loopback_base_url(provider.url) is not None
 
     def plan(self, state: State) -> dict:
         run = state["run"]
@@ -157,24 +166,24 @@ class Studio:
         n = len(state["attempts"])
         return "done" if state["selected"] or n >= len(state["order"]) else state["order"][n]
 
-    def spent(self, con: sqlite3.Connection, now: int) -> tuple[int, int]:
+    def spent(self, con: sqlite3.Connection, now: float) -> tuple[int, int]:
         return tuple(con.execute(
             "SELECT COALESCE(SUM(CASE WHEN ts > ? THEN ceiling ELSE 0 END), 0), COALESCE(SUM(ceiling), 0) FROM model_studio_budget WHERE ts > ?",
             (now - 18000, now - 604800),
         ).fetchone())
 
     def reserve(self, run_id: UUID) -> str | None:
-        now = int(time.time())
         reserve, cap5, cap7 = self.budget
         with closing(sqlite3.connect(self.db, timeout=2)) as con, con:
             con.execute("BEGIN IMMEDIATE")
+            now = time.time()
             if con.execute("SELECT 1 FROM model_studio_budget WHERE run_id = ?", (str(run_id),)).fetchone():
                 return "duplicate_paid_run"
             spent5, spent7 = self.spent(con, now)
             if spent5 + reserve > cap5 or spent7 + reserve > cap7:
                 return "budget_exhausted"
             # No refund after dispatch: a timeout doesn't prove the provider didn't bill.
-            con.execute("INSERT INTO model_studio_budget VALUES (?, ?, ?)", (str(run_id), now, reserve))
+            con.execute("INSERT INTO model_studio_budget VALUES (?, ?, ?)", (str(run_id), math.ceil(now), reserve))
         return None
 
     @staticmethod
@@ -211,7 +220,7 @@ class Studio:
             if status == "simulated_success":
                 model, answer = f"fixture-{tier}", "This is a simulated answer. No model was called and no budget was used."
         elif tier not in self.providers:
-            status = "not_configured"
+            status = "local_endpoint_rejected" if tier == "local" and self.local_endpoint_rejected else "not_configured"
         else:
             provider = self.providers[tier]
             status = "provider_unavailable"
@@ -260,7 +269,7 @@ def status(request: Request, response: Response) -> dict:
     response.headers["Cache-Control"] = "no-store"
     studio: Studio = request.app.state.model_studio
     with closing(sqlite3.connect(studio.db)) as con:
-        spent5, spent7 = studio.spent(con, int(time.time()))
+        spent5, spent7 = studio.spent(con, time.time())
     return {"providers": {tier: studio.providers[tier].model if tier in studio.providers else None for tier in ORDER},
             "reserved_5h": spent5, "reserved_7d": spent7,
             "limit_5h": studio.budget[1], "limit_7d": studio.budget[2],

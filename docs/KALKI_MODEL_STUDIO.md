@@ -47,7 +47,7 @@ In Model Studio select **Live providers** and leave hosted consent off. No provi
 
 | Route | Server configuration | Behavior |
 | --- | --- | --- |
-| Local | `KALKI_LOCAL_MODEL`, `KALKI_LOCAL_BASE_URL` (default `http://127.0.0.1:8001/v1`), optional `KALKI_LOCAL_API_KEY` | Connect to a trusted OpenAI-compatible Ollama or vLLM endpoint you run. A container's loopback refers to that container, not its host. The configured endpoint determines where prompts go. |
+| Local | `KALKI_LOCAL_MODEL`, `KALKI_LOCAL_BASE_URL` (default `http://127.0.0.1:8001/v1`), optional `KALKI_LOCAL_API_KEY` | Connect to a trusted OpenAI-compatible Ollama or vLLM endpoint you run. Only literal loopback hosts 127.0.0.1 and ::1 are accepted. A container's loopback refers to that container, not its host. |
 | Free hosted | `KALKI_FREE_MODEL` (exact OpenRouter model ID ending in `:free`), `KALKI_FREE_API_KEY` | Explicit remote consent each run. No fallback by request to a different model. Provider quotas still apply. |
 | Paid hosted | `KALKI_PAID_MODEL`, `KALKI_PAID_API_KEY`, `KALKI_PAID_ENABLED=1`, and all three positive reservation settings below | OpenAI Chat Completions. Explicit remote and paid consent each run. Off by default. Start with a supported chat model and a separate project/key. |
 
@@ -69,3 +69,21 @@ Tests cover route ordering, fail-closed consent, provider request format with mo
 
 See [the canary spec and rollback instructions](KALKI_PROMPT_CANARY.md).
 The pilot is off by default. Simulation proves assignment, not answer quality.
+
+### Batch 17: enforce local routing and budget boundaries
+
+Baseline `9a3fda7`. Live Local SLM means a literal same-host loopback
+address (127.0.0.1 or ::1), not a LAN host or a remote URL labeled local.
+Reject other local endpoint configurations without sending a prompt,
+and show a typed skip reason. Auto may move to Free only with explicit
+hosted consent, and Paid requires both consent flags and a durable
+reservation. Consent flags must be JSON booleans, not coercible strings
+or numbers. Fixed routes do not fall back.
+
+Capture the budget clock after taking the SQLite write lock. Round integer
+reservation timestamps upward, so the five-hour and seven-day windows do
+not release budget early when a reservation starts between whole seconds.
+The UI reports new reservations, not lifetime billed amounts. Verify with
+synthetic transport, a controlled clock, and existing timeout/replay and
+concurrency tests. No live provider calls, provider billing changes, canary
+changes or rollout. Rollback does not release existing reservations.
