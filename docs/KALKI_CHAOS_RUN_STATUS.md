@@ -33,3 +33,35 @@ Rollback: revert Monitor and additive SSE event together.
    adapter where the write succeeds before the reply is lost. Reconcile on
    restart, prove one object and one index row, and keep delivery separate.
    The synthetic run ledger alone is not evidence of this.
+
+## Reopen a run from the dashboard
+
+Baseline: the merged synthetic run ledger; the Monitor previously offered
+only scripted playback. Add a separate, authenticated fixed-fixture run
+panel. Store only a random request key and the server run ID in per-tab
+session storage (survives reload, not tab closure). Save the key before
+submitting. If the response or run ID is lost, the only retry is the exact
+same fixture/key; there is no automatic retry. After obtaining a run ID,
+"Check saved run" uses read-only GET, not POST. A fresh run is explicit and
+only offered after a stored result is confirmed. If storage is unavailable,
+do not start new work. Credentials are never written to storage. Display
+the server's execution evidence separately from its delivery state.
+Rollback: remove the panel; no server or database migration involved.
+
+Acceptance: repeat a POST whose response was lost and obtain the same run
+ID with one result; reload and check via GET; interrupt a claimed fixture
+and surface reconciliation, not completion. This is not a multi-agent
+board, an MCP integration test, or a delivery receipt.
+
+### Comparison used for this review
+
+- Dot: an earlier voice call delivered no usable answer before disconnect.
+  A final result and its delivery are different facts. The panel therefore
+  reports server execution evidence and explicitly leaves delivery unverified.
+- [Grok Bot](https://x.ai/bot): xAI documents parallel teammates and a shared
+  work experience. This was a documentation comparison, not a hands-on
+  benchmark. KALKI has no verified cross-device resume or per-worker board
+  in this slice; the panel shows one server run, not invented worker progress.
+- For a future board: require worker assignment, actual lifecycle events,
+  blockers and artifact evidence tied to a persistent parent run before
+  labeling anything as running or complete.

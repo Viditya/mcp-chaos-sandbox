@@ -156,3 +156,30 @@ def test_chaos_monitor_simulation_has_explicit_completion() -> None:
     assert all(frame.startswith("data: ") for frame in frames[:4])
     assert frames[-1] == "event: demo-complete\ndata: {}"
     assert "x-kalki-run-id" not in response.headers
+
+
+def test_fixed_dashboard_fixture_replays_after_reopening_storage(tmp_path, monkeypatch) -> None:
+    from memory_os import SQLiteMemory
+
+    database = tmp_path / "dashboard.db"
+    monkeypatch.setattr(app.state, "memory_sqlite", SQLiteMemory(database), raising=False)
+    monkeypatch.setattr(app.state, "run_ledger", None, raising=False)
+    key = "a11e4ccd-cc12-4bfa-8032-2433f6c91042"
+    fixture = {
+        "session_id": key, "idempotency_key": key,
+        "intent_query": "KALKI dashboard fixed synthetic fixture v1",
+        "intent_confidence": 1, "target_sandbox": "chaos-harness",
+    }
+    lost = client.post("/api/v1/chaos/execute", json=fixture, headers=AUTH_HEADERS)
+    assert lost.status_code == 200
+    # Simulate the caller losing the reply, and reopen the persistent store.
+    app.state.memory_sqlite = SQLiteMemory(database)
+    app.state.run_ledger = None
+    replay = client.post("/api/v1/chaos/execute", json=fixture, headers=AUTH_HEADERS)
+    assert replay.status_code == 200 and replay.json() == lost.json()
+    run_id = replay.headers["X-KALKI-Run-ID"]
+    assert run_id == lost.headers["X-KALKI-Run-ID"]
+    status = client.get(f"/api/v1/runs/{run_id}", headers=AUTH_HEADERS).json()
+    assert status["execution"] == "result_saved"
+    assert status["delivery"] == "unknown"
+    assert [event["kind"] for event in status["events"]] == ["claimed", "result_saved"]
