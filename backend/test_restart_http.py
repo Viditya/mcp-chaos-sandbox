@@ -1,4 +1,5 @@
 """Loopback FastAPI acceptance with a real forced process exit; synthetic only."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import http.client
 import json
@@ -19,6 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 START = r"""
 import os
 import sys
+import time
+from pathlib import Path
 import uvicorn
 from backend import run_ledger
 if sys.argv[1] == "cut":
@@ -27,6 +30,21 @@ if sys.argv[1] == "cut":
     def complete(self, key, run_id, result):
         if key == "restart-interrupted":
             os._exit(71)
+        return real_complete(self, key, run_id, result)
+    run_ledger.RunLedger.complete = complete
+if sys.argv[1] in ("hold", "peer"):
+    real_complete = run_ledger.RunLedger.complete
+    sync = Path(os.environ["KALKI_FIXTURE_SYNC_DIR"])
+    def complete(self, key, run_id, result):
+        if key == "parallel-fixture":
+            with (sync / (sys.argv[1] + ".commit-attempts")).open("a") as trace:
+                print(run_id, file=trace)
+            if sys.argv[1] == "hold":
+                deadline = time.monotonic() + 10
+                while not (sync / "release").exists():
+                    if time.monotonic() >= deadline:
+                        raise RuntimeError("Fixture commit barrier was not released.")
+                    time.sleep(0.01)
         return real_complete(self, key, run_id, result)
     run_ledger.RunLedger.complete = complete
 uvicorn.run("backend.main:app", host="127.0.0.1", port=0, log_level="info", access_log=False)
@@ -114,3 +132,65 @@ def test_http_restart_distinguishes_committed_and_interrupted_run(tmp_path):
         status, replay_id, _ = call(origin, path, body("restart-interrupted"))
         assert (status, replay_id) == (409, interrupted_id)
         assert call(origin, f"/api/v1/runs/{interrupted_id}")[2] == result
+
+
+def test_overlapping_posts_across_processes_execute_once(tmp_path):
+    token = uuid4().hex + uuid4().hex
+    env = {
+        "PATH": os.defpath, "SANDBOX_BEARER_TOKEN": token,
+        "KALKI_MEMORY_DB": str(tmp_path / "shared-fixture.db"),
+        "KALKI_PAID_ENABLED": "0", "KALKI_OBSERVABILITY": "off",
+        "KALKI_FIXTURE_SYNC_DIR": str(tmp_path),
+    }
+    path = "/api/v1/chaos/execute"
+    payload = {"session_id": "parallel-session", "idempotency_key": "parallel-fixture",
+               "intent_query": "One synthetic operation", "intent_confidence": 1,
+               "target_sandbox": "chaos-harness"}
+
+    def call(origin, path, body=None):
+        # Separate client/opener for each concurrent HTTP request.
+        opener = build_opener(ProxyHandler({}))
+        request = Request(origin + path, data=json.dumps(body).encode() if body is not None else None,
+                          headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        try:
+            response = opener.open(request, timeout=12)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            return response.code, response.headers.get("X-KALKI-Run-ID"), json.load(response)
+
+    with server(tmp_path, env, "hold") as (p1, winner), server(tmp_path, env, "peer") as (p2, peer):
+        assert p1.pid != p2.pid
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            first = pool.submit(call, winner, path, payload)
+            trace = tmp_path / "hold.commit-attempts"
+            try:
+                deadline = time.monotonic() + 4
+                while not trace.exists() or not trace.read_text().strip():
+                    assert not first.done(), "The first request returned before the overlap test."
+                    assert time.monotonic() < deadline, "The first request never reached the commit barrier."
+                    time.sleep(0.02)
+                rid = trace.read_text().strip()
+                dupe = [pool.submit(call, peer, path, payload) for _ in range(8)]
+                bad = pool.submit(call, peer, path, {**payload, "intent_query": "Different synthetic operation"})
+                results = [job.result(timeout=5) for job in dupe]
+                assert all(code == 409 and reported == rid and "lease" in resp["detail"]
+                           for code, reported, resp in results)
+                conflict, leaked_id, response = bad.result(timeout=5)
+                assert conflict == 409 and leaked_id is None and "different request" in response["detail"]
+                status, _, interim = call(peer, f"/api/v1/runs/{rid}")
+                assert status == 200 and interim["execution"] == "lease_open"
+                assert [e["kind"] for e in interim["events"]] == ["claimed"]
+                assert not (tmp_path / "peer.commit-attempts").exists()
+            finally:
+                (tmp_path / "release").touch()
+            finished = first.result(timeout=5)
+            assert finished[0:2] == (200, rid)
+            replay = [pool.submit(call, origin, path, payload) for origin in (winner, peer) * 4]
+            assert all(job.result(timeout=5) == finished for job in replay)
+        status, _, saved = call(peer, f"/api/v1/runs/{rid}")
+        assert status == 200 and saved["execution"] == "result_saved"
+        assert saved["delivery"] == "unknown"
+        assert [e["kind"] for e in saved["events"]] == ["claimed", "result_saved"]
+        assert trace.read_text().splitlines() == [rid]
+        assert not (tmp_path / "peer.commit-attempts").exists()
