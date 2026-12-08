@@ -38,6 +38,23 @@ class TestRunLedger(unittest.TestCase):
         self.assertNotIn("secret", str(result))
         self.assertFalse(reopened.complete("key", rid, {}))
 
+    def test_gate_evidence_is_bound_once_to_an_active_claim(self):
+        a = self.ledger.claim("a", "hash")
+        b = self.ledger.claim("b", "hash")
+        self.assertFalse(self.ledger.record_gate_evaluated("b", a.run_id))
+        self.now = 105
+        self.assertTrue(self.ledger.record_gate_evaluated("a", a.run_id))
+        self.assertFalse(self.ledger.record_gate_evaluated("a", a.run_id))
+        self.now = 130
+        self.assertFalse(self.ledger.record_gate_evaluated("b", b.run_id))
+        first = self.ledger.status(a.run_id)
+        self.assertEqual(first["execution"], "needs_reconciliation")
+        self.assertEqual(first["delivery"], "unknown")
+        self.assertEqual(first["lease_until"], 130)
+        self.assertEqual([(e["kind"], e["at"]) for e in first["events"]],
+                         [("claimed", 100), ("gate_evaluated", 105)])
+        self.assertEqual([e["kind"] for e in self.ledger.status(b.run_id)["events"]], ["claimed"])
+
     def test_interrupted_process_is_not_replayed(self):
         subprocess.run([sys.executable, "-c",
                         "from run_ledger import RunLedger; import os,sys;"

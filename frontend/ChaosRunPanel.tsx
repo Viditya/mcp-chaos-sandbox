@@ -35,7 +35,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
   const [storageWarning, setStorageWarning] = useState("");
   const receipt = run ? getSavedReceipt(run) : null;
   const labels = {
-    lease_open: "Lease open. Worker activity not confirmed.",
+    lease_open: "Lease open. This does not confirm a live worker.",
     result_saved: receipt ? "Result saved by server." : "Result save evidence is incomplete. Check this run again.",
     needs_reconciliation: "Interrupted or unconfirmed. Needs reconciliation.",
   };
@@ -114,6 +114,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     {run && <>
       <RunReceipt receipt={receipt} />
       <ol>{run.events.map(event => <li key={event.seq}>{event.kind === "claimed" ? "Claim recorded" :
+        event.kind === "gate_evaluated" ? "Synthetic request gate evaluated" :
         event.kind === "result_saved" ? (receipt ? "Result committed" : "Unconfirmed save event") : "Other server event"}
         {" · "}{new Date(event.at * 1000).toLocaleString()}</li>)}</ol>
     </>}

@@ -249,6 +249,8 @@ async def execute_sandbox_task(
         return result
 
     action, reason = gatekeeper.evaluate(request)
+    if not ledger.record_gate_evaluated(request.idempotency_key, claim.run_id):
+        raise HTTPException(status_code=409, detail="Active execution lease could not be confirmed.", headers=headers)
     config = request.chaos_config or ChaosConfig(experiment_id="default-clean")
 
 
