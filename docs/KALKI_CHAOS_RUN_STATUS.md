@@ -119,3 +119,20 @@ Keep stored statuses, older event histories and idempotent replay compatible.
 Acceptance: a forced process exit after worker entry leaves only the start
 milestone; restart/retry does not rerun it. No production or live tools.
 Rollback: revert the callback instrumentation; keep additive event rows.
+
+### Batch 12: show recorded worker milestones in the run panel
+
+Baseline: `be96e8a`. In the authenticated synthetic run panel, distinguish
+no recorded worker milestones, worker entry recorded without a recorded
+return, and worker return recorded. Show each confirmed milestone's server
+event number and time. Never turn that history into a live worker state,
+successful result, or external delivery; keep the save receipt separate.
+Older runs and gate-only fallbacks may legitimately have no worker events.
+If a history contains invalid events, duplicate sequence IDs or duplicate
+known milestones, or lacks the required claim → gate → start → return
+ordering, leave the worker state unconfirmed. Use database event sequence,
+not wall-clock timestamps, for ordering. Ignore otherwise valid unknown
+event kinds for forward compatibility. An interrupted run may show entry
+or return as past evidence without claiming success. No API or schema
+changes. Acceptance: render each state, and reject return-only, mislabeled,
+duplicated or out-of-order evidence. Rollback: remove the UI section only.

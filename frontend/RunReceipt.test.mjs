@@ -37,3 +37,53 @@ test("no evidence, lease, interrupted execution or duplicate evidence cannot sho
     assert.match(html, /External delivery: not verified/);
   }
 });
+
+const { getWorkerEvidence, WorkerEvidence } = await vite.ssrLoadModule("/WorkerEvidence.tsx");
+const gate = { seq: 4, kind: "gate_evaluated", at: claim.at + 1 };
+const started = { seq: 8, kind: "worker_started", at: claim.at + 2 };
+const returned = { seq: 9, kind: "worker_returned", at: claim.at + 2 };
+const savedAfterRun = { ...saved, seq: 12 };
+const renderWorker = events =>
+  renderToStaticMarkup(createElement(WorkerEvidence, { evidence: getWorkerEvidence(events) }));
+
+test("renders only confirmed worker milestones, with accessible timestamps", () => {
+  assert.match(renderWorker([claim, gate, savedAfterRun]), /No worker milestones recorded/);
+  const startHtml = renderWorker([claim, gate, started]);
+  assert.match(startHtml, /Worker entry recorded; return not recorded/);
+  assert.match(startHtml, /Server event #8/);
+  assert.match(startHtml, /<time datetime=/i);
+  const returnedWithoutCommit = [claim, gate, started, returned];
+  const html = renderWorker(returnedWithoutCommit);
+  assert.match(html, /Worker return recorded/);
+  assert.match(html, /Server event #9/);
+  assert.match(html, /not a live worker status/);
+  assert.doesNotMatch(html, /verified|saved|success/i);
+  assert.equal(getSavedReceipt({ execution: "needs_reconciliation", events: returnedWithoutCommit }), null);
+  assert.equal(getSavedReceipt({ execution: "result_saved", events: [...returnedWithoutCommit, savedAfterRun] }), savedAfterRun);
+});
+
+test("worker milestones fail closed for contradictory or malformed histories", () => {
+  for (const events of [
+    [claim, gate, returned],
+    [claim, started, returned],
+    [gate, started, returned],
+    [claim, gate, started, { ...returned, seq: started.seq }],
+    [claim, gate, started, { ...started, seq: 9 }],
+    [claim, gate, started, returned, { ...returned, seq: 10 }],
+    [claim, gate, returned, started],
+    [claim, gate, started, { ...returned, at: Infinity }],
+    [claim, gate, started, { ...saved, seq: 12 }, { ...returned, seq: 13 }],
+    [claim, gate, started, savedAfterRun],
+  ]) {
+    const html = renderWorker(events);
+    assert.match(html, /Worker evidence not confirmed/);
+    assert.doesNotMatch(html, /Worker (entry|return) recorded/);
+  }
+  assert.doesNotMatch(renderWorker([claim, gate, { ...returned, kind: "WORKER_RETURNED" }]), /Worker return recorded/);
+});
+
+test("sequence, not the wall clock, orders evidence and tolerates unknown later events", () => {
+  const input = [claim, gate, started, { ...returned, at: started.at - 1 }, { ...returned, seq: 14, kind: "future_event" }];
+  assert.match(renderWorker(input), /Worker return recorded/);
+  assert.doesNotMatch(renderWorker(input), /future_event/);
+});
