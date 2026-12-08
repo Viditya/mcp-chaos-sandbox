@@ -24,3 +24,17 @@ Apply Google Drive file changes to the local evidence catalog without re-indexin
 - Snapshot reconciliation removes only stale Drive-owned entries.
 - Tests use a fake provider; no OAuth token, client secret, or private Drive data is committed.
 - HTTP adapter behavior is covered with mocked Drive API responses; live-account testing still requires a configured OAuth flow.
+
+## Batch 7: simulated outbound write with lost acknowledgement
+
+The real adapter remains read-only. A local-only fixture exercises an outbound
+outbox using two SQLite files (app and fake Drive). A stable operation ID is
+bound to a payload digest before submitting. Persist `submitted` before an
+external effect; after an ambiguous reply, only a matching provider lookup can
+advance the run. No match, unavailable lookup or conflicting evidence stays
+unconfirmed; never create the file again in that state. A confirmed receipt
+requires both the provider object and the real local evidence index write.
+Replaying the index upsert is safe if the receipt commit is interrupted.
+Acceptance: reopen both stores after losing the create reply and show exactly
+one provider object and one index row; test unavailable lookup and payload
+conflict. No Google client, credentials, production route or delivery claim.
