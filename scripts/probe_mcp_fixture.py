@@ -58,7 +58,7 @@ async def probe() -> dict[str, str]:
         # Absolute interpreter and fixed argv; no caller-supplied command, DB, scopes or target.
         # Stdio SDK passes only its base environment allowlist plus these overrides.
         child = StdioServerParameters(command=sys.executable, args=["-E", "-m", "backend.memory_mcp"], cwd=ROOT,
-                                      env={"KALKI_MEMORY_DB": database, "QDRANT_URL": "",
+                                      env={"KALKI_MEMORY_DB": database, "QDRANT_URL": "", "KALKI_MCP_PROFILE": "read_only",
                                            "HOME": directory, "USERPROFILE": directory, "PATH": os.defpath})
         with anyio.fail_after(12):
             async with stdio_client(child) as (read, write), ClientSession(read, write) as session:

@@ -175,3 +175,24 @@ missing or mismatched evidence; bound the round trips. Do not launch
 tools from metadata, use ambient database settings, call paid providers,
 integrate a remote connector or promote fixture success into HTTP health.
 Rollback: the probe can be removed independently; retain truthful health.
+
+### Batch 15: least privilege at the local stdio boundary
+
+Baseline: `ff2c69c`. A default Memory OS MCP session may search documents,
+read pinned memory, recall memory and search an already configured graph.
+It must not advertise or dispatch document writes/deletes, memory
+proposals/updates, graph writes, or private-chat analysis. A trusted local
+launcher may explicitly opt into the previous full tool set by setting
+`KALKI_MCP_PROFILE=local_operator`; unsupported profiles fail before
+opening the database. No tool argument or metadata can change the profile.
+The default profile must not create a Qdrant collection at startup.
+
+This is tool-call permission, not user/tenant authentication or read-only
+filesystem enforcement. Local startup can initialize SQLite schema, and
+reads may return private project data from the selected database: only
+launch this trusted local process against a permitted database. Keep the
+HTTP approval and auth contracts unchanged. Connect no remote services.
+Acceptance: list tools through the real stdio client, enforce default
+denial of writes, verify authorized operator tools remain available,
+and rerun the isolated read-only smoke test. Rollback: trusted local
+writers may explicitly select the operator profile; do not widen defaults.
