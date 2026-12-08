@@ -64,3 +64,8 @@ python -m pytest -q backend
 ```
 
 Tests cover route ordering, fail-closed consent, provider request format with mock transport, budget windows, concurrent reservations, replay protection, metadata output and existing API regressions. No real paid/free API calls are made by the tests. Live provider credentials, provider-side spend limits, and hosted tracing credentials are not required for or exercised by this build. Model training, quality-based routing, and integrating Memory OS into model prompts are separate work.
+
+## Optional local prompt pilot
+
+See [the canary spec and rollback instructions](KALKI_PROMPT_CANARY.md).
+The pilot is off by default. Simulation proves assignment, not answer quality.
