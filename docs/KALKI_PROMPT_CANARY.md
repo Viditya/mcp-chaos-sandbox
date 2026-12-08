@@ -77,3 +77,14 @@ full-match patterns; never award credit just because an expected token appears.
 Report unresolved responses explicitly instead of counting them as answers
 known to be wrong. Transport failures are not scored on either axis. No change
 to model prompts, routing, promotion or production config.
+
+### Batch 4: separate bilingual holdout for missing fields
+
+Keep the original smoke suite as the default with the same 12 cases and report
+shape. Add an opt-in `--suite heldout` with eight new synthetic fixtures,
+balanced by language. Each language has a present and absent delivery date,
+and a present and absent delivered quantity. A nearby dispatch date or order
+quantity is a distractor, not evidence of delivery. Score bare ISO dates,
+numeric responses and the requested missing-data sentinel separately from
+format. Leave ambiguous prose for review. Report holdout results separately;
+neither suite authorizes rollout. No production setting or prompt changes.
