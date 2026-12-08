@@ -383,7 +383,7 @@ async def verify_aggregator_stage(
 @app.get("/api/v1/chaos/stream")
 async def stream_chaos_telemetry(session_id: str = "demo-session") -> StreamingResponse:
     """
-    Server-Sent Events (SSE) endpoint consumed by useChaosStream.ts on the Builder Card frontend.
+    Scripted demonstration only; this does not execute tools or verify recovery.
     """
     async def event_generator() -> AsyncGenerator[str, None]:
         sample_configs = [
@@ -409,6 +409,7 @@ async def stream_chaos_telemetry(session_id: str = "demo-session") -> StreamingR
             )
             yield f"data: {json.dumps(event.model_dump())}\n\n"
             await asyncio.sleep(0.05)
+        yield "event: demo-complete\ndata: {}\n\n"
 
 
     return StreamingResponse(event_generator(), media_type="text/event-stream")

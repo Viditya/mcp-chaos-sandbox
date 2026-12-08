@@ -144,3 +144,15 @@ def test_chaos_run_status_tracks_persistence_not_delivery(tmp_path, monkeypatch)
     conflict = client.post("/api/v1/chaos/execute", json={**payload,"intent_query":"changed"}, headers=AUTH_HEADERS)
     assert conflict.status_code == 409
     assert "X-KALKI-Run-ID" not in conflict.headers
+
+
+def test_chaos_monitor_simulation_has_explicit_completion() -> None:
+    """EOF on its own must not be mistaken for a successful demo."""
+    response = client.get("/api/v1/chaos/stream?session_id=monitor-demo")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    frames = response.text.strip().split("\n\n")
+    assert len(frames) == 5
+    assert all(frame.startswith("data: ") for frame in frames[:4])
+    assert frames[-1] == "event: demo-complete\ndata: {}"
+    assert "x-kalki-run-id" not in response.headers
