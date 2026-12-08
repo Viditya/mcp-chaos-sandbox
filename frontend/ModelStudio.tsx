@@ -10,7 +10,7 @@ type Result = { mode: string; selected: Tier | null; model: string | null; promp
 const labels = { local: 'Local SLM', free: 'Free hosted', paid: 'Paid hosted' };
 const errorLabels: Record<string, string> = {
   simulated_success: 'Simulated response', simulated_unavailable: 'Simulated outage', remote_not_allowed: 'Cloud not allowed',
-  paid_not_allowed: 'Paid not allowed', not_configured: 'Provider not configured', provider_unavailable: 'Provider unavailable',
+  paid_not_allowed: 'Paid not allowed', local_endpoint_rejected: 'Local endpoint must use loopback', not_configured: 'Provider not configured', provider_unavailable: 'Provider unavailable',
   budget_exhausted: 'Budget limit reached', ledger_unavailable: 'Budget ledger unavailable', duplicate_paid_run: 'Paid run already reserved',
   response_truncated: 'Response cut off', answered: 'Answered',
 };
@@ -126,7 +126,7 @@ export function ModelStudio() {
       {result.prompt_version && <p>Assigned prompt: <code>{result.prompt_version}</code></p>}
       <ol>{result.attempts.map(t => <li key={t.tier}><b>{labels[t.tier]}</b> {errorLabels[t.status] || t.status} <span>{t.ms} ms</span></li>)}</ol>
       {result.answer && <p className="ks-answer">{result.answer}</p>}
-      <p className="ks-note">Reserved for this run: {money(result.reserved_usd_micros)}</p>
+      <p className="ks-note">New reservation for this request: {money(result.reserved_usd_micros)}</p>
     </section>}
   </main>;
 }
