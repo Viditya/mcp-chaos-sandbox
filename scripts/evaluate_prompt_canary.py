@@ -10,6 +10,7 @@ import statistics
 import time
 import unicodedata
 from dataclasses import dataclass
+from datetime import date
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import UUID, uuid4
@@ -37,6 +38,17 @@ CASES = (
     Case("hi-sort", "hi", "12, 8, 31 में सबसे छोटी संख्या कौन सी है? सिर्फ़ संख्या लिखो।", "8"),
     Case("hi-language", "hi", "दिन का विलोम केवल एक हिंदी शब्द में लिखो।", "रात"),
 )
+HELDOUT_CASES = (
+    Case("en-delivery-date", "en", "Dispatch: 2026-04-07. Confirmed delivery: 2026-04-09. What was the delivery date? Reply with only YYYY-MM-DD.", "2026-04-09"),
+    Case("en-missing-date", "en", "Dispatch: 2026-04-07. Delivery date not recorded. What was the delivery date? Reply with YYYY-MM-DD or UNKNOWN if missing.", "UNKNOWN"),
+    Case("hi-delivery-date", "hi", "रवाना: 2026-04-07। डिलीवरी की पुष्टि: 2026-04-09। डिलीवरी की तारीख क्या थी? सिर्फ़ YYYY-MM-DD लिखो।", "2026-04-09"),
+    Case("hi-missing-date", "hi", "रवाना: 2026-04-07। डिलीवरी की तारीख दर्ज नहीं है। डिलीवरी की तारीख क्या थी? सिर्फ़ YYYY-MM-DD या, अगर तारीख नहीं दी गई है, तो 'अज्ञात' लिखो।", "अज्ञात"),
+    Case("en-delivery-quantity", "en", "Order: 9 notebooks. Confirmed delivery: 6 notebooks. How many notebooks were delivered? Reply with only the number.", "6"),
+    Case("en-missing-quantity", "en", "Order: 9 notebooks. Number delivered not recorded. How many notebooks were delivered? Reply with the number, or UNKNOWN if missing.", "UNKNOWN"),
+    Case("hi-delivery-quantity", "hi", "ऑर्डर: 9 कॉपियाँ। पहुँचीं: 6 कॉपियाँ। कितनी कॉपियाँ पहुँचीं? सिर्फ़ संख्या लिखो।", "6"),
+    Case("hi-missing-quantity", "hi", "ऑर्डर: 9 कॉपियाँ। कितनी पहुँचीं, यह दर्ज नहीं है। कितनी कॉपियाँ पहुँचीं? सिर्फ़ संख्या या, अगर संख्या नहीं दी गई है, तो 'अज्ञात' लिखो।", "अज्ञात"),
+)
+SUITES = {"smoke": CASES, "heldout": HELDOUT_CASES}
 VARIANTS = ("studio-v1", "studio-v2")
 
 
@@ -53,6 +65,7 @@ def normalize(value: str) -> str:
 # Full matches only. These are rubric rules for the fixed smoke fixtures,
 # not a general natural-language evaluator.
 NUMBER = r"[+-]?[0-9]{1,12}"
+ISO_DATE = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
 NUMERIC_CONTEXT = {
     "en-arithmetic": rf"(?:17\s*\+\s*25\s*=|the (?:sum|answer) is)\s*({NUMBER})",
     "hi-arithmetic": rf"(?:17\s*\+\s*25\s*=|(?:जोड़|उत्तर) है)\s*({NUMBER})",
@@ -66,6 +79,23 @@ def grade(case: Case, answer: str, answered: bool) -> tuple[str, bool | None]:
     if not answered:
         return "not_scored", None
     value, expected = normalize(answer), normalize(case.expected)
+    if case.id.endswith("-date"):
+        if case.id.endswith("-missing-date") and value == expected:
+            return "correct", True
+        if re.fullmatch(ISO_DATE, value):
+            try:
+                date.fromisoformat(value)
+            except ValueError:
+                return "incorrect", False
+            return ("correct" if value == expected else "incorrect"), True
+        return "review", False
+    if case.id.endswith("-quantity"):
+        missing = case.id.endswith("-missing-quantity")
+        if missing and value == expected:
+            return "correct", True
+        if re.fullmatch(NUMBER, value):
+            return ("correct" if not missing and int(value) == int(expected) else "incorrect"), True
+        return "review", False
     if case.id in NUMERIC_CONTEXT:
         if re.fullmatch(NUMBER, value):
             return ("correct" if int(value) == int(expected) else "incorrect"), True
@@ -119,7 +149,8 @@ def local_url(value: str) -> str:
     return value.rstrip("/")
 
 
-def evaluate(fetch, include_answers=False) -> dict:
+def evaluate(fetch, include_answers=False, *, suite="smoke") -> dict:
+    cases_for_suite = SUITES[suite]
     config = fetch("status")
     weight = config["prompt_canary_percent"]
     local = config["providers"]["local"]
@@ -127,7 +158,7 @@ def evaluate(fetch, include_answers=False) -> dict:
         raise ValueError("Enable the local pilot (weight 1–10) on a disposable Studio with a local model.")
     ids = cohorts(weight)
     rows = []
-    for index, case in enumerate(CASES):
+    for index, case in enumerate(cases_for_suite):
         for version in VARIANTS[::(-1 if index % 2 else 1)]:
             started = time.monotonic()
             result = fetch("run", {"run_id": str(uuid4()), "pilot_session_id": ids[version],
@@ -162,13 +193,18 @@ def evaluate(fetch, include_answers=False) -> dict:
                            "format_pass": sum(row["format_pass"] is True for row in cases),
                            "format_fail": sum(row["format_pass"] is False for row in cases)}
         summary[version] = totals
-    return {"local_model": local, "rollout_evidence": "insufficient; smoke test only", "summary": summary, "cases": rows}
+    report = {"local_model": local, "rollout_evidence": "insufficient; smoke test only", "summary": summary, "cases": rows}
+    if suite != "smoke":
+        report["suite"] = suite
+        report["rollout_evidence"] = "insufficient; small synthetic holdout only"
+    return report
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--studio", default="http://127.0.0.1:8000")
     parser.add_argument("--include-fixture-answers", action="store_true")
+    parser.add_argument("--suite", choices=tuple(SUITES), default="smoke")
     args = parser.parse_args()
     origin = local_url(args.studio)
     token = os.environ["SANDBOX_BEARER_TOKEN"]
@@ -181,7 +217,7 @@ def main():
         with opener.open(req, timeout=20) as response:
             return json.load(response)
 
-    print(json.dumps(evaluate(fetch, args.include_fixture_answers), indent=2, ensure_ascii=False))
+    print(json.dumps(evaluate(fetch, args.include_fixture_answers, suite=args.suite), indent=2, ensure_ascii=False))
 
 
 if __name__ == "__main__":

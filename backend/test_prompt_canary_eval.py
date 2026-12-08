@@ -11,9 +11,9 @@ def test_evaluator_rejects_nonlocal_or_nonorigin_url(value):
         ev.local_url(value)
 
 
-def fake_fetch(bad=False):
+def fake_fetch(bad=False, *, cases=None):
     sessions = ev.cohorts(10)
-    lookup = {case.prompt: case.expected for case in ev.CASES}
+    lookup = {case.prompt: case.expected for case in (ev.CASES if cases is None else cases)}
     calls = []
 
     def fetch(path, body=None):
@@ -74,3 +74,34 @@ def test_report_keeps_original_metric_and_unscored_denominator():
     assert summary["pass"] == 5
     assert summary["content"] == {"correct": 5, "incorrect": 0, "review": 0, "not_scored": 1}
     assert summary["format_pass"] == 5 and summary["format_fail"] == 0
+
+
+def test_holdout_pairs_are_separate_and_bilingual():
+    fetch, calls = fake_fetch(cases=ev.HELDOUT_CASES)
+    report = ev.evaluate(fetch, suite="heldout")
+    assert report["suite"] == "heldout"
+    assert len(ev.HELDOUT_CASES) == 8
+    assert len(calls) == 16
+    assert {case.id for case in ev.HELDOUT_CASES}.isdisjoint(c.id for c in ev.CASES)
+    assert Counter(call["prompt"] for call in calls) == dict.fromkeys((c.prompt for c in ev.HELDOUT_CASES), 2)
+    assert all(lang["total"] == 4 for variant in report["summary"].values() for lang in variant.values())
+
+
+@pytest.mark.parametrize("case_id, answer, expected", [
+    ("en-delivery-date", "2026-04-09", ("correct", True)),
+    ("en-delivery-date", "2026-04-07", ("incorrect", True)),
+    ("hi-delivery-date", "२०२६-०४-०९।", ("correct", True)),
+    ("hi-delivery-date", "2026-04-31", ("incorrect", False)),
+    ("hi-delivery-date", "2026-04-07 or 2026-04-09", ("review", False)),
+    ("en-missing-date", "UNKNOWN", ("correct", True)),
+    ("hi-missing-date", "अज्ञात", ("correct", True)),
+    ("hi-missing-date", "२०२६-०४-०७", ("incorrect", True)),
+    ("en-delivery-quantity", "9", ("incorrect", True)),
+    ("hi-delivery-quantity", "६", ("correct", True)),
+    ("en-missing-quantity", "UNKNOWN", ("correct", True)),
+    ("hi-missing-quantity", "९", ("incorrect", True)),
+    ("hi-missing-quantity", "अज्ञात; शायद 9", ("review", False)),
+])
+def test_heldout_distinguishes_delivered_value_from_distractor(case_id, answer, expected):
+    case = next(c for c in ev.HELDOUT_CASES if c.id == case_id)
+    assert ev.grade(case, answer, True) == expected
