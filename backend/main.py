@@ -1,5 +1,5 @@
 ﻿"""
-main.py — FastAPI + FastMCP ASGI Application with Combined Lifespan, bearer-token security gateway,
+main.py — FastAPI HTTP application with runtime lifespan, bearer-token security gateway,
 SSE Telemetry Stream, and Stage-Level Aggregator Ground-Truth Verification.
 """
 
@@ -74,21 +74,8 @@ gatekeeper = System1Gatekeeper(confidence_threshold=0.70, max_failures=2)
 
 
 @asynccontextmanager
-async def mcp_subapp_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    # Initializes FastMCP internal session manager state
-    app.state.mcp_session_ready = True
-    yield
-    app.state.mcp_session_ready = False
-
-
-
-
-@asynccontextmanager
-async def combine_lifespans(app: FastAPI) -> AsyncGenerator[None, None]:
-    """
-    Composes parent FastAPI lifespan with FastMCP sub-application lifespan
-    to prevent silent startup hook failures.
-    """
+async def runtime_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+    """Initialize HTTP service dependencies, not the separate stdio MCP service."""
     app.state.telemetry_ledger = []
     database_path = os.getenv(
         "KALKI_MEMORY_DB", str(Path(__file__).resolve().parent.parent / "data" / "kalki_memory.db")
@@ -122,13 +109,12 @@ async def combine_lifespans(app: FastAPI) -> AsyncGenerator[None, None]:
                 await asyncio.sleep(1)
         app.state.memory_graph = graph
         app.state.memory_qdrant_client = client
-    async with mcp_subapp_lifespan(app):
-        try:
-            yield
-        finally:
-            client = getattr(app.state, "memory_qdrant_client", None)
-            if client is not None:
-                client.close()
+    try:
+        yield
+    finally:
+        client = getattr(app.state, "memory_qdrant_client", None)
+        if client is not None:
+            client.close()
 
 
 
@@ -136,7 +122,7 @@ async def combine_lifespans(app: FastAPI) -> AsyncGenerator[None, None]:
 app = FastAPI(
     title="MCP Chaos Sandbox Engine",
     version="1.0.0",
-    lifespan=combine_lifespans,
+    lifespan=runtime_lifespan,
 )
 app.include_router(memory_router)
 app.include_router(private_chat_router)
@@ -169,7 +155,9 @@ def _memory_db() -> SQLiteMemory:
 async def health_check() -> Dict[str, Any]:
     return {
         "status": "healthy",
-        "mcp_session_ready": getattr(app.state, "mcp_session_ready", False),
+        # Compatibility field: the HTTP worker has no negotiated MCP session.
+        "mcp_session_ready": False,
+        "mcp": {"transport": "stdio", "status": "not_checked_by_http"},
         "sandbox_mode": os.getenv("SANDBOX_MODE", "docker-cloud-microvm"),
         "environment": os.getenv("SANDBOX_ENV", "development"),
         "memory_os": {
