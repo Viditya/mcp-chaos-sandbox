@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { getSavedReceipt, isRunEvent, RunReceipt, type RunEvent } from "./RunReceipt";
+import { getWorkerEvidence, WorkerEvidence } from "./WorkerEvidence";
 
 const storageKey = "kalki.chaos.fixture.v1";
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -112,8 +113,9 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     {storageWarning && <p role="alert">{storageWarning}</p>}
     {pending?.runId && <p>Run ID: <code style={{ overflowWrap: "anywhere" }}>{pending.runId}</code></p>}
     {run && <>
+      <WorkerEvidence evidence={getWorkerEvidence(run.events)} />
       <RunReceipt receipt={receipt} />
-      <ol>{run.events.map(event => <li key={event.seq}>{event.kind === "claimed" ? "Claim recorded" :
+      <ol>{run.events.filter(event => event.kind !== "worker_started" && event.kind !== "worker_returned").map(event => <li key={event.seq}>{event.kind === "claimed" ? "Claim recorded" :
         event.kind === "gate_evaluated" ? "Synthetic request gate evaluated" :
         event.kind === "result_saved" ? (receipt ? "Result committed" : "Unconfirmed save event") : "Other server event"}
         {" · "}{new Date(event.at * 1000).toLocaleString()}</li>)}</ol>
