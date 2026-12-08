@@ -104,3 +104,24 @@ Unanswered and review rows cannot inflate the denominator for minimum
 coverage or the numerator for correctness. Report-only result: block, hold,
 or ready for human review (not approved). These are initial policy thresholds,
 not a statistical or deployment guarantee. No production flag is touched.
+
+### Receipt-backed answers (post-sprint)
+
+- D1. A typed, bearer-authenticated run receipt answer in Hindi or English
+  bypasses Model Studio. Free-form Studio prompts remain unverified experiments.
+- D2. Only an authoritative external-delivery receipt may confirm delivery or
+  supply a date/quantity. Dispatch, order quantity, local-save timestamps and
+  caller-provided claims are never evidence. No authoritative external adapter
+  is connected to the synthetic run ledger, so its answer is always unverified;
+  missing dates/quantities return the selected language's unknown marker.
+- D3. Keep the original status response and ledger schema unchanged. New query
+  accepts only a fixed field and language, has no provider calls or writes,
+  and uses no-store on success and missing run. The tracked-run panel offers
+  an on-demand Hindi check; a failed network read is not a delivery answer.
+- Gate: cover both languages, all eight structured analogues of the held-out
+  delivery cases and both unverified confirmations; test real authenticated
+  API with a saved local run, no external evidence, and unsupported options.
+  Passing this checks the deterministic path, not the LLM promotion gate.
+- Rollback: revert this additive API and its tests; no migration. Keep canary
+  off. External receipt ingestion, free-form intent classification, and
+  independent review are deferred.

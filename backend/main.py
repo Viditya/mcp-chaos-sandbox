@@ -47,6 +47,7 @@ try:  # Supports both ``uvicorn backend.main:app`` and tests importing from back
     from .private_chat_api import router as private_chat_router
     from .model_studio import Studio, router as model_studio_router
     from .run_ledger import RunLedger, WorkerEvent
+    from .delivery_answer import DeliveryField, Language, render_delivery_answer
 except ImportError:  # pragma: no cover - exercised by the legacy direct-module test layout.
     from auth import require_bearer_token
     from schemas import (
@@ -66,6 +67,7 @@ except ImportError:  # pragma: no cover - exercised by the legacy direct-module 
     from private_chat_api import router as private_chat_router
     from model_studio import Studio, router as model_studio_router
     from run_ledger import RunLedger, WorkerEvent
+    from delivery_answer import DeliveryField, Language, render_delivery_answer
 
 
 gatekeeper = System1Gatekeeper(confidence_threshold=0.70, max_failures=2)
@@ -205,6 +207,21 @@ def get_run(run_id: UUID, response: Response, _token: str = Depends(require_bear
     if result is None:
         raise HTTPException(status_code=404, detail="Run not found.", headers={"Cache-Control": "no-store"})
     return result
+
+
+@app.get("/api/v1/runs/{run_id}/delivery-answer")
+def get_delivery_answer(
+    run_id: UUID,
+    response: Response,
+    field: DeliveryField = "verified",
+    lang: Language = "en",
+    _token: str = Depends(require_bearer_token),
+) -> dict:
+    """Read-only answer for the synthetic ledger; there is no live receipt source."""
+    get_run(run_id, response, _token)
+    # Synthetic results cannot confirm external delivery, even when saved.
+    return {"run_id": str(run_id), "field": field, "lang": lang, "delivery": "unknown",
+            "answer": render_delivery_answer(field, lang, evidence=None)}
 
 
 @app.post("/api/v1/chaos/execute", response_model=TelemetryEvent)

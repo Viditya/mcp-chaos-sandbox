@@ -39,6 +39,8 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
   const inFlight = useRef(false);
   const offline = useSyncExternalStore(subscribeNetwork, browserOffline, () => false);
   const [run, setRun] = useState<Run | null>(null);
+  const [hindiDelivery, setHindiDelivery] = useState(false);
+  const [deliveryError, setDeliveryError] = useState(false);
   const [message, setMessage] = useState("");
   const [storageWarning, setStorageWarning] = useState("");
   const receipt = run ? getSavedReceipt(run) : null;
@@ -76,12 +78,37 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
       || result.delivery !== "unknown" || !Array.isArray(result.events) || !result.events.every(isRunEvent)) throw new Error("Unexpected run status response.");
     setRun(result);
   }
+  async function checkHindiDelivery(runId: string) {
+    if (inFlight.current || browserOffline()) return;
+    inFlight.current = true;
+    setBusy(true);
+    setHindiDelivery(false);
+    setDeliveryError(false);
+    try {
+      const reply = await request("/api/v1/runs/" + runId + "/delivery-answer?lang=hi&field=date",
+        undefined, response => {
+          if (!response.ok) throw new Error("Delivery answer unavailable.");
+          return response.json();
+        });
+      if (!reply || reply.run_id !== runId || reply.field !== "date" || reply.lang !== "hi"
+        || reply.delivery !== "unknown" || reply.answer !== "अज्ञात")
+        throw new Error("Unexpected delivery evidence.");
+      setHindiDelivery(true);
+    } catch {
+      setDeliveryError(true);
+    } finally {
+      setBusy(false);
+      inFlight.current = false;
+    }
+  }
   async function act(startNew = false) {
     if (inFlight.current || browserOffline()) return;
     inFlight.current = true;
     setBusy(true);
     setMessage("");
     setRun(null);
+    setHindiDelivery(false);
+    setDeliveryError(false);
     try {
       if (!startNew && pending?.runId) {
         await inspect(pending.runId);
@@ -123,7 +150,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     <p>Runs a fixed fixture through the KALKI backend. No external tools or model calls.</p>
     <div className="ks-actions ks-run-actions">
       <label>Run sandbox token<input type="password" autoComplete="off" disabled={busy}
-        value={token} onChange={e => {setToken(e.target.value); setRun(null); setMessage("");}} /></label>
+        value={token} onChange={e => {setToken(e.target.value); setRun(null); setMessage(""); setHindiDelivery(false); setDeliveryError(false);}} /></label>
       <button type="button" disabled={!token.trim() || busy || offline || initial.unavailable}
         onClick={() => void act()}>
         {pending?.runId ? "Check saved run" : pending ? "Retry same fixture" : "Start tracked fixture"}
@@ -140,6 +167,10 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     {run && <>
       <WorkerEvidence evidence={getWorkerEvidence(run.events)} />
       <RunReceipt receipt={receipt} />
+      <button lang="hi" type="button" disabled={busy || offline || !token.trim()}
+        onClick={() => void checkHindiDelivery(run.run_id)}>डिलीवरी की स्थिति देखें</button>
+      {hindiDelivery && <p lang="hi" aria-live="polite">डिलीवरी की पुष्टि नहीं हुई। तारीख: अज्ञात।</p>}
+      {deliveryError && <p lang="hi" role="alert">डिलीवरी की स्थिति नहीं पढ़ सके। फिर से जाँचें।</p>}
       <ol>{run.events.filter(event => event.kind !== "worker_started" && event.kind !== "worker_returned").map(event => <li key={event.seq}>{event.kind === "claimed" ? "Claim recorded" :
         event.kind === "gate_evaluated" ? "Synthetic request gate evaluated" :
         event.kind === "execution_deadline_reached" ? "Server execution deadline recorded" :

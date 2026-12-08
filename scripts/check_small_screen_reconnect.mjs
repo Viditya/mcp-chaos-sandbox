@@ -121,7 +121,10 @@ try {
   assert.equal(getStatuses.length, 2);
   assert.equal(getStatuses[1].events.filter(event => event.kind === "result_saved").length, 1);
   assert.equal(getStatuses[1].delivery, "unknown");
-  console.log(JSON.stringify({ viewport_css_px: 360, tap_target_css_px: action.height, post_attempts: 2,
+  await region.getByRole("button", { name: "डिलीवरी की स्थिति देखें" }).click();
+  await region.getByText("डिलीवरी की पुष्टि नहीं हुई। तारीख: अज्ञात।", { exact: true }).waitFor();
+  assert.equal(postKeys.length, 2);
+  console.log(JSON.stringify({ hindi_delivery: "unknown", viewport_css_px: 360, tap_target_css_px: action.height, post_attempts: 2,
     get_attempts: 2, durable_result_events: 1, same_run: true, token_persisted: false, delivery: "unknown" }));
 } finally {
   releaseReply?.();

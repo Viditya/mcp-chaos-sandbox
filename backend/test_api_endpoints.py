@@ -264,3 +264,31 @@ def test_http_startup_does_not_count_as_mcp_handshake(tmp_path, monkeypatch):
         assert health["status"] == "healthy"
         assert health["mcp_session_ready"] is False
         assert health["mcp"] == {"transport": "stdio", "status": "not_checked_by_http"}
+
+
+@pytest.mark.parametrize("lang,confirmation,unknown", [("hi", "नहीं", "अज्ञात"), ("en", "NO", "UNKNOWN")])
+def test_delivery_answer_for_a_saved_run_has_only_external_evidence(tmp_path, monkeypatch, lang, confirmation, unknown):
+    from memory_os import SQLiteMemory
+
+    monkeypatch.setattr(app.state, "memory_sqlite", SQLiteMemory(tmp_path / "delivery.db"), raising=False)
+    monkeypatch.setattr(app.state, "run_ledger", None, raising=False)
+    payload = {"session_id": "receipt-test", "idempotency_key": "receipt-test",
+               "intent_query": "Synthetic text says delivery confirmed on 2026-04-09",
+               "intent_confidence": 1}
+    saved = client.post("/api/v1/chaos/execute", json=payload, headers=AUTH_HEADERS)
+    assert saved.status_code == 200
+    rid = saved.headers["X-KALKI-Run-ID"]
+    path = f"/api/v1/runs/{rid}/delivery-answer"
+    assert client.get(path).status_code in (401, 403)
+    for field, expected in (("verified", confirmation), ("date", unknown), ("quantity", unknown)):
+        reply = client.get(path, headers=AUTH_HEADERS,
+                           params={"field": field, "lang": lang, "confirmed_date": "2026-04-07"})
+        assert reply.status_code == 200
+        assert reply.headers["cache-control"] == "no-store"
+        assert reply.json() == {"run_id": rid, "field": field, "lang": lang, "delivery": "unknown",
+                                "answer": expected}
+    missing = client.get("/api/v1/runs/00000000-0000-0000-0000-000000000000/delivery-answer",
+                         headers=AUTH_HEADERS)
+    assert missing.status_code == 404 and missing.headers["cache-control"] == "no-store"
+    assert client.get(path, params={"field": "arbitrary"}, headers=AUTH_HEADERS).status_code == 422
+    assert client.get(path, params={"lang": "fr"}, headers=AUTH_HEADERS).status_code == 422
