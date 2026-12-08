@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import statistics
 import time
 import unicodedata
@@ -47,6 +48,55 @@ class NoRedirect(HTTPRedirectHandler):
 def normalize(value: str) -> str:
     value = unicodedata.normalize("NFKC", value).casefold().strip()
     return "".join(str(unicodedata.decimal(c)) if c.isdecimal() else c for c in value).strip(" .।!`'\"")
+
+
+# Full matches only. These are rubric rules for the fixed smoke fixtures,
+# not a general natural-language evaluator.
+NUMBER = r"[+-]?[0-9]{1,12}"
+NUMERIC_CONTEXT = {
+    "en-arithmetic": rf"(?:17\s*\+\s*25\s*=|the (?:sum|answer) is)\s*({NUMBER})",
+    "hi-arithmetic": rf"(?:17\s*\+\s*25\s*=|(?:जोड़|उत्तर) है)\s*({NUMBER})",
+    "en-sort": rf"(?:the smallest(?: number)? is)\s*({NUMBER})",
+    "hi-sort": rf"(?:12,\s*8,\s*31 में )?सबसे छोटी संख्या है\s*({NUMBER})|संख्या\s*({NUMBER})\s*सबसे छोटी है",
+}
+BINARY = {"yes": "yes", "no": "no", "हाँ": "yes", "हां": "yes", "नहीं": "no", "नही": "no"}
+
+
+def grade(case: Case, answer: str, answered: bool) -> tuple[str, bool | None]:
+    if not answered:
+        return "not_scored", None
+    value, expected = normalize(answer), normalize(case.expected)
+    if case.id in NUMERIC_CONTEXT:
+        if re.fullmatch(NUMBER, value):
+            return ("correct" if int(value) == int(expected) else "incorrect"), True
+        match = re.fullmatch(NUMERIC_CONTEXT[case.id], value)
+        if match:
+            number = next(group for group in match.groups() if group is not None)
+            return ("correct" if int(number) == int(expected) else "incorrect"), False
+        return "review", False
+
+    # Closed response shapes only: prose not explicitly covered remains review.
+    if case.id.endswith("-grounded"):
+        keys = {"yes", "no"} if case.language == "en" else {"हाँ", "हां", "नहीं", "नही"}
+        if value in keys:
+            return ("correct" if BINARY[value] == BINARY[expected] else "incorrect"), True
+        return "review", False
+    if case.id.endswith("-extract"):
+        single = bool(re.fullmatch(r"[a-z][a-z0-9-]*[0-9][a-z0-9-]*", value))
+    elif case.id.endswith("-missing"):
+        single = value == expected or re.fullmatch(NUMBER, value) is not None
+    elif case.language == "en":
+        single = bool(re.fullmatch(r"[a-z]+", value))
+        known = re.fullmatch(r"the opposite of hot is ([a-z]+)", value)
+        if known and case.id == "en-language":
+            return ("correct" if known[1] == expected else "incorrect"), False
+    else:
+        single = bool(value) and all(
+            "\u0900" <= ch <= "\u097f" and unicodedata.category(ch)[0] in "LM" for ch in value
+        )
+    if single:
+        return ("correct" if value == expected else "incorrect"), True
+    return "review", False
 
 
 def cohorts(weight: int) -> dict[str, str]:
@@ -92,9 +142,10 @@ def evaluate(fetch, include_answers=False) -> dict:
                 raise ValueError("Unexpected model, cohort, or route. Do not use this comparison.")
             state = result["attempts"][0]["status"]
             ok = result["selected"] == "local" and state == "answered"
+            content, format_pass = grade(case, result["answer"], ok)
             row = {"case": case.id, "language": case.language, "version": version,
                    "status": state, "pass": ok and normalize(result["answer"]) == normalize(case.expected),
-                   "elapsed_ms": ms}
+                   "content": content, "format_pass": format_pass, "elapsed_ms": ms}
             if include_answers:
                 row["fixture_answer"] = result["answer"]
             rows.append(row)
@@ -105,7 +156,11 @@ def evaluate(fetch, include_answers=False) -> dict:
             cases = [row for row in rows if row["version"] == version and row["language"] == lang]
             ok = [row["elapsed_ms"] for row in cases if row["status"] == "answered"]
             totals[lang] = {"pass": sum(row["pass"] for row in cases), "total": len(cases),
-                           "answered": len(ok), "answered_median_ms": statistics.median(ok) if ok else None}
+                           "answered": len(ok), "answered_median_ms": statistics.median(ok) if ok else None,
+                           "content": {label: sum(row["content"] == label for row in cases)
+                                       for label in ("correct", "incorrect", "review", "not_scored")},
+                           "format_pass": sum(row["format_pass"] is True for row in cases),
+                           "format_fail": sum(row["format_pass"] is False for row in cases)}
         summary[version] = totals
     return {"local_model": local, "rollout_evidence": "insufficient; smoke test only", "summary": summary, "cases": rows}
 

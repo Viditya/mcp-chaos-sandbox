@@ -67,3 +67,13 @@ No quality or latency generalization across workloads, prompts, or devices.
 Keep the pilot disabled. A broader run should separately score semantic
 correctness and format, and use deterministic app state for claims about
 delivery rather than a generated answer.
+
+### Batch 2: distinguish answer content from requested format
+
+Keep the original normalized exact-match metric comparable. Also report
+content as correct, incorrect, needs review or not scored, and format as pass,
+fail or not scored. Use only bounded, fixture-specific answer shapes and
+full-match patterns; never award credit just because an expected token appears.
+Report unresolved responses explicitly instead of counting them as answers
+known to be wrong. Transport failures are not scored on either axis. No change
+to model prompts, routing, promotion or production config.
