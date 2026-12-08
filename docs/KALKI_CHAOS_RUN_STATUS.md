@@ -84,3 +84,13 @@ replayable with the same ID; the interrupted request's retry returns its ID
 but does not repeat execution. After the fixture's short lease expires it
 reports `needs_reconciliation` with no save event. Neither status verifies
 delivery. No live tools, provider credentials, or production startup changes.
+
+### Batch 9: overlapping client requests across two processes
+
+Run two loopback FastAPI processes with one temporary SQLite database.
+Hold one synthetic operation before its first commit. Eight simultaneous
+same-key copies sent to the other process must return the same open run ID
+without executing a second time. Changing the payload under that key must
+return a conflict without the ID. After release, requests across both
+processes replay the same saved result; event counts remain one claim and one
+save. This checks shared SQLite only, not a cross-host or live-tool guarantee.
