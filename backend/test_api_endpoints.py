@@ -117,3 +117,30 @@ def test_frontend_root_static_serving() -> None:
     assert response.status_code == 200
     assert "<!DOCTYPE html>" in response.text
     assert "root" in response.text
+
+
+def test_chaos_run_status_tracks_persistence_not_delivery(tmp_path, monkeypatch):
+    from main import app
+    from memory_os import SQLiteMemory
+
+    monkeypatch.setattr(app.state, "memory_sqlite", SQLiteMemory(tmp_path / "test.db"), raising=False)
+    monkeypatch.setattr(app.state, "run_ledger", None, raising=False)
+    payload = {
+        "session_id": "run-status-test", "idempotency_key": "run-status-replay",
+        "intent_query": "Synthetic example", "intent_confidence": .98,
+    }
+    result = client.post("/api/v1/chaos/execute", json=payload, headers=AUTH_HEADERS)
+    assert result.status_code == 200, result.text
+    rid = result.headers["X-KALKI-Run-ID"]
+    assert client.get(f"/api/v1/runs/{rid}").status_code in (401, 403)
+    status = client.get(f"/api/v1/runs/{rid}", headers=AUTH_HEADERS)
+    assert status.headers["cache-control"] == "no-store"
+    assert status.json()["execution"] == "result_saved"
+    assert status.json()["delivery"] == "unknown"
+    assert "Synthetic example" not in status.text
+    again = client.post("/api/v1/chaos/execute", json=payload, headers=AUTH_HEADERS)
+    assert again.headers["X-KALKI-Run-ID"] == rid
+    assert again.json() == result.json()
+    conflict = client.post("/api/v1/chaos/execute", json={**payload,"intent_query":"changed"}, headers=AUTH_HEADERS)
+    assert conflict.status_code == 409
+    assert "X-KALKI-Run-ID" not in conflict.headers

@@ -11,8 +11,9 @@ import json
 import os
 from pathlib import Path
 from typing import AsyncGenerator, Dict, Any, List
+from uuid import UUID
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, StreamingResponse
 
@@ -45,7 +46,7 @@ try:  # Supports both ``uvicorn backend.main:app`` and tests importing from back
     from .memory_api import router as memory_router
     from .private_chat_api import router as private_chat_router
     from .model_studio import Studio, router as model_studio_router
-    from .memory_os import IdempotencyConflict, IdempotencyInProgress
+    from .run_ledger import RunLedger
 except ImportError:  # pragma: no cover - exercised by the legacy direct-module test layout.
     from auth import require_bearer_token
     from schemas import (
@@ -64,7 +65,7 @@ except ImportError:  # pragma: no cover - exercised by the legacy direct-module 
     from memory_api import router as memory_router
     from private_chat_api import router as private_chat_router
     from model_studio import Studio, router as model_studio_router
-    from memory_os import IdempotencyConflict, IdempotencyInProgress
+    from run_ledger import RunLedger
 
 
 gatekeeper = System1Gatekeeper(confidence_threshold=0.70, max_failures=2)
@@ -198,28 +199,54 @@ async def register_mcp_tool(
 
 
 
+def _run_ledger() -> RunLedger:
+    memory = _memory_db()
+    ledger = getattr(app.state, "run_ledger", None)
+    if ledger is None or ledger.path != memory.database_path:
+        ledger = RunLedger(memory.database_path)
+        app.state.run_ledger = ledger
+    return ledger
+
+
+@app.get("/api/v1/runs/{run_id}")
+def get_run(run_id: UUID, response: Response, _token: str = Depends(require_bearer_token)) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    result = _run_ledger().status(str(run_id))
+    if result is None:
+        raise HTTPException(status_code=404, detail="Run not found.", headers={"Cache-Control": "no-store"})
+    return result
+
+
 @app.post("/api/v1/chaos/execute", response_model=TelemetryEvent)
 async def execute_sandbox_task(
     request: SandboxTaskRequest,
+    response: Response,
     _token: str = Depends(require_bearer_token),
 ) -> TelemetryEvent:
-    """
-    Executes a single MCP tool call through the System-1 Gatekeeper and AgentChaos Harness.
-    """
+    """Execute one simulated tool call and record verifiable run status."""
     canonical_request = json.dumps(request.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
     request_hash = hashlib.sha256(canonical_request.encode()).hexdigest()
-    try:
-        idempotency_state, cached = _memory_db().claim_idempotency(
-            operation="chaos_execute",
-            idempotency_key=request.idempotency_key,
-            request_hash=request_hash,
-        )
-    except IdempotencyConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except IdempotencyInProgress as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    if idempotency_state == "replay" and cached is not None:
-        return TelemetryEvent.model_validate(cached)
+    ledger = _run_ledger()
+    claim = ledger.claim(request.idempotency_key, request_hash)
+    headers = {"Cache-Control": "no-store"}
+    if claim.run_id is not None:
+        headers["X-KALKI-Run-ID"] = claim.run_id
+    if claim.status == "conflict":
+        raise HTTPException(status_code=409, detail="Idempotency key was already used with a different request body.", headers=headers)
+    if claim.status == "needs_reconciliation":
+        raise HTTPException(status_code=409, detail="Previous execution is incomplete and needs reconciliation.", headers=headers)
+    if claim.status == "lease_open":
+        raise HTTPException(status_code=409, detail="Previous execution lease is still open.", headers=headers)
+    response.headers.update(headers)
+    if claim.status == "replay":
+        return TelemetryEvent.model_validate(claim.result)
+
+    assert claim.run_id is not None
+
+    def finish(result: TelemetryEvent) -> TelemetryEvent:
+        if not ledger.complete(request.idempotency_key, claim.run_id, result.model_dump(mode="json")):
+            raise HTTPException(status_code=409, detail="Execution lease expired; result was not committed.", headers=headers)
+        return result
 
     action, reason = gatekeeper.evaluate(request)
     config = request.chaos_config or ChaosConfig(experiment_id="default-clean")
@@ -241,12 +268,7 @@ async def execute_sandbox_task(
             recovered=True,
             detail=reason,
         )
-        _memory_db().complete_idempotency(
-            operation="chaos_execute",
-            idempotency_key=request.idempotency_key,
-            response=result.model_dump(mode="json"),
-        )
-        return result
+        return finish(result)
 
 
     reset_task_chaos_state(config)
@@ -312,12 +334,7 @@ async def execute_sandbox_task(
         recovered=recovered,
         detail=detail_msg,
     )
-    _memory_db().complete_idempotency(
-        operation="chaos_execute",
-        idempotency_key=request.idempotency_key,
-        response=result.model_dump(mode="json"),
-    )
-    return result
+    return finish(result)
 
 
 
