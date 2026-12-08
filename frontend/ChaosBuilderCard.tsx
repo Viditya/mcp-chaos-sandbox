@@ -1,3 +1,4 @@
+import { ChaosRunPanel } from "./ChaosRunPanel";
 import { useChaosStream } from "./useChaosStream";
 
 export function ChaosBuilderCard({ apiBasePath }: { apiBasePath: string }) {
@@ -10,7 +11,9 @@ export function ChaosBuilderCard({ apiBasePath }: { apiBasePath: string }) {
   };
   return (
     <main className="ks">
-      <h1>Chaos Monitor: simulation preview</h1>
+      <h1>Chaos Monitor</h1>
+      <ChaosRunPanel apiBasePath={apiBasePath} />
+      <h2>Scripted playback</h2>
       <p>Plays four scripted events. This does not call MCP, execute a durable run,
         verify GitHub identity, or measure recovery.</p>
       <button type="button" onClick={start} disabled={status === "playing"}>
