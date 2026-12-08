@@ -4,6 +4,12 @@ import { getWorkerEvidence, WorkerEvidence } from "./WorkerEvidence";
 
 const storageKey = "kalki.chaos.fixture.v1";
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
+export function getRunIdForInspection(response: Pick<Response, "ok" | "status" | "headers">): string | null {
+  if (!response.ok && response.status !== 409 && response.status !== 504) return null;
+  const id = response.headers.get("X-KALKI-Run-ID");
+  return id && uuid.test(id) ? id : null;
+}
+
 type Pending = { key: string; runId?: string };
 type Run = {
   run_id: string;
@@ -80,8 +86,8 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
         target_sandbox: "chaos-harness",
       });
       if (response.status === 401 || response.status === 403) throw new Error("Check your sandbox token.");
-      const runId = response.headers.get("X-KALKI-Run-ID");
-      if ((!response.ok && response.status !== 409) || !runId || !uuid.test(runId))
+      const runId = getRunIdForInspection(response);
+      if (!runId)
         throw new Error("No run ID confirmed. Use the same request key to check or submit again.");
       const opened = { key: saved.key, runId };
       setPending(opened);
@@ -117,6 +123,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
       <RunReceipt receipt={receipt} />
       <ol>{run.events.filter(event => event.kind !== "worker_started" && event.kind !== "worker_returned").map(event => <li key={event.seq}>{event.kind === "claimed" ? "Claim recorded" :
         event.kind === "gate_evaluated" ? "Synthetic request gate evaluated" :
+        event.kind === "execution_deadline_reached" ? "Server execution deadline recorded" :
         event.kind === "result_saved" ? (receipt ? "Result committed" : "Unconfirmed save event") : "Other server event"}
         {" · "}{new Date(event.at * 1000).toLocaleString()}</li>)}</ol>
     </>}

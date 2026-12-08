@@ -200,3 +200,57 @@ def test_gate_only_fallback_does_not_claim_a_worker(tmp_path, monkeypatch):
     run = client.get(f"/api/v1/runs/{response.headers['X-KALKI-Run-ID']}", headers=AUTH_HEADERS).json()
     assert run["execution"] == "result_saved"
     assert [e["kind"] for e in run["events"]] == ["claimed", "gate_evaluated", "result_saved"]
+
+
+@pytest.mark.parametrize("swallow_cancellation", [False, True])
+def test_synthetic_deadline_records_stop_without_commit_or_retry(tmp_path, monkeypatch, swallow_cancellation):
+    import asyncio
+    import main
+    from memory_os import SQLiteMemory
+
+    db = tmp_path / "deadline.db"
+    monkeypatch.setattr(app.state, "memory_sqlite", SQLiteMemory(db), raising=False)
+    monkeypatch.setattr(app.state, "run_ledger", None, raising=False)
+    monkeypatch.setattr(main, "SYNTHETIC_DEADLINE_SECONDS", 0.05, raising=False)
+    invoked, cancelled = [], []
+    run_harness = main.execute_with_chaos_harness
+
+    async def delayed(worker):
+        invoked.append(True)
+        result = await run_harness(worker)
+        try:
+            await asyncio.wait_for(asyncio.Event().wait(), timeout=0.5)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            if swallow_cancellation:
+                return result
+            raise
+        except TimeoutError:
+            pass
+        return result
+
+    monkeypatch.setattr(main, "execute_with_chaos_harness", delayed)
+    path = "/api/v1/chaos/execute"
+    payload = {"session_id": "deadline-fixture", "idempotency_key": "deadline-fixture",
+               "intent_query": "Synthetic deadline fixture", "intent_confidence": 1,
+               "target_sandbox": "chaos-harness"}
+    response = client.post(path, json=payload, headers=AUTH_HEADERS)
+    assert response.status_code == 504
+    assert response.headers["Cache-Control"] == "no-store"
+    rid = response.headers["X-KALKI-Run-ID"]
+    assert cancelled == [True]
+
+    # Reopen persistent state. An incomplete run is not reclaimed or replayed.
+    app.state.memory_sqlite = SQLiteMemory(db)
+    app.state.run_ledger = None
+    retry = client.post(path, json=payload, headers=AUTH_HEADERS)
+    assert retry.status_code == 409 and retry.headers["X-KALKI-Run-ID"] == rid
+    assert invoked == [True]
+    run = client.get(f"/api/v1/runs/{rid}", headers=AUTH_HEADERS).json()
+    assert run["execution"] == "needs_reconciliation"
+    assert run["delivery"] == "unknown"
+    assert [event["kind"] for event in run["events"]] == [
+        "claimed", "gate_evaluated", "worker_started", "worker_returned",
+        "execution_deadline_reached",
+    ]
+    assert not main._run_ledger().complete(payload["idempotency_key"], rid, {"late": True})

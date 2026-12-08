@@ -11,6 +11,7 @@ export function isRunEvent(event: unknown): event is RunEvent {
 
 export function getSavedReceipt(run: RunEvidence): RunEvent | null {
   if (run.execution !== "result_saved" || !run.events.every(isRunEvent)) return null;
+  if (run.events.some(event => event.kind === "execution_deadline_reached")) return null;
   const saves = run.events.filter(event => event.kind === "result_saved");
   return saves.length === 1 ? saves[0] : null;
 }

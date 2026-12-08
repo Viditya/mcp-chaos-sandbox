@@ -136,3 +136,24 @@ event kinds for forward compatibility. An interrupted run may show entry
 or return as past evidence without claiming success. No API or schema
 changes. Acceptance: render each state, and reject return-only, mislabeled,
 duplicated or out-of-order evidence. Rollback: remove the UI section only.
+
+### Batch 13: cooperative deadline, not a browser stop
+
+Baseline: `68194f8`. Bound the inline synthetic harness await to five
+seconds inside the existing request task so its task-local counters still
+work. At expiry request cooperative cancellation, discard any result
+returned after expiry, and return HTTP 504 with the existing run ID only
+after recording `execution_deadline_reached` and closing that claim's lease
+in one SQLite transaction. The deadline event also fences late writes if
+the wall clock moves backward. A ledger failure cannot produce a confirmed
+deadline receipt. Authenticated GET must show reconciliation, no saved
+result, and unknown delivery. The same request may look up the run but
+must never execute again. A timeout raised by a dependency before the
+deadline is not proof the server timer fired.
+
+The run panel follows the 504's ID to authenticated status and labels the
+server event. Browser timeout/disconnect is still only a transport error.
+This does not prove external cancellation, bound synchronous blocking
+code or non-cooperative cleanup, or provide a manual Stop API. No live
+execution or routing change. Rollback: revert the route/UI; closed leases
+remain closed and legacy readers still report reconciliation.
