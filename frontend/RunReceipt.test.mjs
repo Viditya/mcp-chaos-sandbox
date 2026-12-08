@@ -122,3 +122,14 @@ test("resume storage keeps only the request and run IDs and scrubs extra fields"
     getItem: () => raw, setItem: () => { throw new Error("Storage blocked"); },
   }), /Storage blocked/);
 });
+
+test("the browser watchdog aborts slow transport and does not start another operation", async () => {
+  const { withRunDeadline } = await vite.ssrLoadModule("/runTransport.ts");
+  let invocations = 0;
+  await assert.rejects(withRunDeadline(signal => new Promise((resolve, reject) => {
+    invocations++;
+    signal.addEventListener("abort", () => reject(new Error("transport aborted")), { once: true });
+  }), 8), { reason: "timeout" });
+  assert.equal(invocations, 1);
+  assert.equal(await withRunDeadline(async () => "done", 100), "done");
+});

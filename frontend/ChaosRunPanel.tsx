@@ -1,8 +1,20 @@
-import { useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { getSavedReceipt, isRunEvent, RunReceipt, type RunEvent } from "./RunReceipt";
 import { getWorkerEvidence, WorkerEvidence } from "./WorkerEvidence";
 
 import { isRunUuid, loadRunReference, saveRunReference, type RunReference } from "./runReference";
+import { RunTransportError, withRunDeadline } from "./runTransport";
+
+function subscribeNetwork(notify: () => void) {
+  window.addEventListener("online", notify);
+  window.addEventListener("offline", notify);
+  return () => {
+    window.removeEventListener("online", notify);
+    window.removeEventListener("offline", notify);
+  };
+}
+const browserOffline = () => navigator.onLine === false;
+
 export function getRunIdForInspection(response: Pick<Response, "ok" | "status" | "headers">): string | null {
   if (!response.ok && response.status !== 409 && response.status !== 504) return null;
   const id = response.headers.get("X-KALKI-Run-ID");
@@ -24,6 +36,8 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
   const [pending, setPending] = useState<RunReference | null>(initial.pending);
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const offline = useSyncExternalStore(subscribeNetwork, browserOffline, () => false);
   const [run, setRun] = useState<Run | null>(null);
   const [message, setMessage] = useState("");
   const [storageWarning, setStorageWarning] = useState("");
@@ -34,25 +48,37 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     needs_reconciliation: "Interrupted or unconfirmed. Needs reconciliation.",
   };
 
-  async function request(path: string, body?: object) {
-    return fetch(apiBasePath + path, {
-      method: body ? "POST" : "GET",
-      cache: "no-store",
-      headers: { Authorization: "Bearer " + token.trim(), ...(body && { "Content-Type": "application/json" }) },
-      signal: AbortSignal.timeout(10000),
-      ...(body && { body: JSON.stringify(body) }),
+  function request<T>(path: string, body: object | undefined, consume: (response: Response) => T | Promise<T>) {
+    return withRunDeadline(async signal => {
+      let response: Response;
+      try {
+        response = await fetch(apiBasePath + path, {
+          method: body ? "POST" : "GET",
+          cache: "no-store",
+          headers: { Authorization: "Bearer " + token.trim(), ...(body && { "Content-Type": "application/json" }) },
+          signal,
+          ...(body && { body: JSON.stringify(body) }),
+        });
+      } catch {
+        throw new RunTransportError("interrupted");
+      }
+      if (response.status === 401 || response.status === 403) throw new Error("Check your sandbox token.");
+      return consume(response);
     });
   }
   async function inspect(runId: string) {
-    const response = await request("/api/v1/runs/" + runId);
-    if (response.status === 401 || response.status === 403) throw new Error("Check your sandbox token.");
-    if (!response.ok) throw new Error("Saved run status is unavailable. No new run was started.");
-    const result: Run = await response.json();
+    const result: Run = await request("/api/v1/runs/" + runId, undefined, async response => {
+      if (!response.ok) throw new Error("Saved run status is unavailable. No new run was started.");
+      try { return await response.json(); }
+      catch { throw new Error("Unable to read saved run status. Check this run again."); }
+    });
     if (!result || result.run_id !== runId || result.mode !== "synthetic" || !Object.prototype.hasOwnProperty.call(labels, result.execution)
       || result.delivery !== "unknown" || !Array.isArray(result.events) || !result.events.every(isRunEvent)) throw new Error("Unexpected run status response.");
     setRun(result);
   }
   async function act(startNew = false) {
+    if (inFlight.current || browserOffline()) return;
+    inFlight.current = true;
     setBusy(true);
     setMessage("");
     setRun(null);
@@ -65,15 +91,13 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
       try { saveRunReference(sessionStorage, saved); }
       catch { throw new Error("Cannot save the request key in this tab. Nothing was submitted."); }
       setPending(saved);
-      const response = await request("/api/v1/chaos/execute", {
+      const runId = await request("/api/v1/chaos/execute", {
         session_id: saved.key,
         idempotency_key: saved.key,
         intent_query: "KALKI dashboard fixed synthetic fixture v1",
         intent_confidence: 1,
         target_sandbox: "chaos-harness",
-      });
-      if (response.status === 401 || response.status === 403) throw new Error("Check your sandbox token.");
-      const runId = getRunIdForInspection(response);
+      }, getRunIdForInspection);
       if (!runId)
         throw new Error("No run ID confirmed. Use the same request key to check or submit again.");
       const opened = { key: saved.key, runId };
@@ -82,26 +106,34 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
       catch { setStorageWarning("Run ID could not be saved in this tab. After reload, use the same request key."); }
       await inspect(runId);
     } catch (error) {
-      setMessage(error instanceof Error && error.name === "Error" ? error.message :
-        "Connection interrupted. Check the saved run or use the same request key. Nothing is retried automatically.");
-    } finally { setBusy(false); }
+      if (error instanceof RunTransportError) {
+        const note = error.reason === "timeout" ? "Browser request timed out." : "Connection interrupted.";
+        setMessage(note + " Server run status is unknown. Use the saved reference to check; nothing retries automatically.");
+      } else {
+        setMessage(error instanceof Error ? error.message : "Run status unavailable. Check the saved reference.");
+      }
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
   }
 
   return <section aria-labelledby="durable-run-title">
     <h2 id="durable-run-title">Tracked synthetic run</h2>
     <p>Runs a fixed fixture through the KALKI backend. No external tools or model calls.</p>
-    <div className="ks-actions">
+    <div className="ks-actions ks-run-actions">
       <label>Run sandbox token<input type="password" autoComplete="off" disabled={busy}
         value={token} onChange={e => {setToken(e.target.value); setRun(null); setMessage("");}} /></label>
-      <button type="button" disabled={!token.trim() || busy || initial.unavailable}
+      <button type="button" disabled={!token.trim() || busy || offline || initial.unavailable}
         onClick={() => void act()}>
         {pending?.runId ? "Check saved run" : pending ? "Retry same fixture" : "Start tracked fixture"}
       </button>
       {receipt && !storageWarning && <button type="button"
-        disabled={busy || !token.trim()} onClick={() => void act(true)}>Start new fixture</button>}
+        disabled={busy || offline || !token.trim()} onClick={() => void act(true)}>Start new fixture</button>}
     </div>
     <p role="status">{initial.unavailable ? "Run references unavailable in this tab. Nothing was submitted." :
-      busy ? "Checking server…" : message || (run ? labels[run.execution] : pending ?
+      offline ? "Browser reports offline. Reconnect to continue; nothing retries automatically." :
+      busy ? "Waiting for server. This does not confirm a live run." : message || (run ? labels[run.execution] : pending ?
         "Saved reference found. Enter the token to check." : "No tracked run in this tab.")}</p>
     {storageWarning && <p role="alert">{storageWarning}</p>}
     {pending?.runId && <p>Run ID: <code style={{ overflowWrap: "anywhere" }}>{pending.runId}</code></p>}
