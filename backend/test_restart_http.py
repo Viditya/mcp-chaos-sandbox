@@ -1,0 +1,116 @@
+"""Loopback FastAPI acceptance with a real forced process exit; synthetic only."""
+from contextlib import contextmanager
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, Request, build_opener
+from uuid import uuid4
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+START = r"""
+import os
+import sys
+import uvicorn
+from backend import run_ledger
+if sys.argv[1] == "cut":
+    run_ledger.LEASE_SECONDS = 3
+    real_complete = run_ledger.RunLedger.complete
+    def complete(self, key, run_id, result):
+        if key == "restart-interrupted":
+            os._exit(71)
+        return real_complete(self, key, run_id, result)
+    run_ledger.RunLedger.complete = complete
+uvicorn.run("backend.main:app", host="127.0.0.1", port=0, log_level="info", access_log=False)
+"""
+
+
+@contextmanager
+def server(tmp_path, env, mode):
+    log_path = tmp_path / f"{mode}.log"
+    with log_path.open("wb") as log:
+        process = subprocess.Popen([sys.executable, "-c", START, mode], cwd=ROOT, env=env,
+                                   stdout=log, stderr=subprocess.STDOUT)
+        try:
+            deadline = time.monotonic() + 18
+            while time.monotonic() < deadline and process.poll() is None:
+                match = re.search(r"running on http://127[.]0[.]0[.]1:([0-9]+)", log_path.read_text())
+                if match:
+                    yield process, f"http://127.0.0.1:{match[1]}"
+                    return
+                time.sleep(0.05)
+            pytest.fail("Loopback server did not start:\n" + log_path.read_text()[-3000:])
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait(timeout=5)
+
+
+def test_http_restart_distinguishes_committed_and_interrupted_run(tmp_path):
+    token = uuid4().hex + uuid4().hex
+    env = {
+        "PATH": os.defpath, "SANDBOX_BEARER_TOKEN": token,
+        "KALKI_MEMORY_DB": str(tmp_path / "isolated.db"),
+        "KALKI_PAID_ENABLED": "0", "KALKI_OBSERVABILITY": "off",
+    }
+    opener = build_opener(ProxyHandler({}))
+
+    def call(origin, path, body=None):
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        req = Request(origin + path, data=json.dumps(body).encode() if body is not None else None,
+                      headers=headers)
+        try:
+            response = opener.open(req, timeout=5)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            return response.code, response.headers.get("X-KALKI-Run-ID"), json.load(response)
+
+    def body(key):
+        return {"session_id": key, "idempotency_key": key,
+                "intent_query": "Synthetic restart fixture", "intent_confidence": 1,
+                "target_sandbox": "chaos-harness"}
+
+    path = "/api/v1/chaos/execute"
+    with server(tmp_path, env, "cut") as (process, origin):
+        status, saved_id, saved_body = call(origin, path, body("restart-committed"))
+        assert status == 200 and saved_id
+        with pytest.raises((http.client.RemoteDisconnected, ConnectionResetError)):
+            call(origin, path, body("restart-interrupted"))
+        assert process.wait(timeout=5) == 71  # actual process died before completion
+
+    with server(tmp_path, env, "recover") as (new_process, origin):
+        assert new_process.pid != process.pid
+        assert call(origin, path, body("restart-committed")) == (200, saved_id, saved_body)
+        status, _, saved = call(origin, f"/api/v1/runs/{saved_id}")
+        assert status == 200 and saved["execution"] == "result_saved"
+        assert saved["delivery"] == "unknown"
+        assert [e["kind"] for e in saved["events"]] == ["claimed", "result_saved"]
+
+        status, interrupted_id, _ = call(origin, path, body("restart-interrupted"))
+        assert status == 409 and interrupted_id and interrupted_id != saved_id
+        deadline = time.monotonic() + 6
+        while True:
+            status, _, result = call(origin, f"/api/v1/runs/{interrupted_id}")
+            assert status == 200 and result["delivery"] == "unknown"
+            assert [e["kind"] for e in result["events"]] == ["claimed"]
+            if result["execution"] == "needs_reconciliation":
+                break
+            assert result["execution"] == "lease_open"
+            assert time.monotonic() < deadline, "Interrupted fixture did not become unconfirmed."
+            time.sleep(0.05)
+        status, replay_id, _ = call(origin, path, body("restart-interrupted"))
+        assert (status, replay_id) == (409, interrupted_id)
+        assert call(origin, f"/api/v1/runs/{interrupted_id}")[2] == result

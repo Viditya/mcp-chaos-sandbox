@@ -74,3 +74,13 @@ the server event number and time. A mismatch stays unconfirmed and does not
 offer a fresh run. External delivery remains unverified; HTTP success,
 a lease, a model answer or a browser storage entry cannot verify it.
 Use the existing status route; no API changes, migrations or external calls.
+
+### Batch 8: real process restart check
+
+A loopback-only test starts the FastAPI server, saves one synthetic run, then
+forces process exit after another run claims its ID but before result commit.
+A second process opens the same isolated database. The saved result is
+replayable with the same ID; the interrupted request's retry returns its ID
+but does not repeat execution. After the fixture's short lease expires it
+reports `needs_reconciliation` with no save event. Neither status verifies
+delivery. No live tools, provider credentials, or production startup changes.
