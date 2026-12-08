@@ -20,7 +20,7 @@ STATUS = "/api/v1/model-studio/status"
 def sandbox(tmp_path, monkeypatch):
     for name in tuple(os.environ):
         if name.startswith(("KALKI_LOCAL_", "KALKI_PAID_", "KALKI_FREE_")) or name in (
-            "KALKI_OBSERVABILITY", "QDRANT_URL", "KALKI_5H_USD_MICROS", "KALKI_WEEK_USD_MICROS"
+            "KALKI_OBSERVABILITY", "KALKI_PROMPT_CANARY_PERCENT", "QDRANT_URL", "KALKI_5H_USD_MICROS", "KALKI_WEEK_USD_MICROS"
         ):
             monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("KALKI_MEMORY_DB", str(tmp_path / "kalki.db"))
@@ -158,3 +158,98 @@ def test_truncated_output_never_counts_as_answer(sandbox, monkeypatch):
         r = web.post(RUN, headers=HEADERS, json=payload(mode="live")).json()
     assert not r["selected"] and r["answer"] == ""
     assert [a["status"] for a in r["attempts"]] == ["response_truncated", "remote_not_allowed", "remote_not_allowed"]
+
+
+def pilot_examples(studio):
+    from uuid import UUID
+
+    sessions = [UUID(int=i) for i in range(1, 1000)]
+    candidate = next(s for s in sessions if studio.prompt_version(s) == ms.CANARY_VERSION)
+    stable = next(s for s in sessions if studio.prompt_version(s) == ms.STABLE_VERSION)
+    return str(candidate), str(stable)
+
+
+@pytest.mark.parametrize("weight", [None, "0", "invalid", "11"])
+def test_canary_off_or_invalid_uses_stable(sandbox, monkeypatch, weight):
+    if weight is not None:
+        monkeypatch.setenv("KALKI_PROMPT_CANARY_PERCENT", weight)
+    with TestClient(app) as web:
+        response = web.post(RUN, headers=HEADERS, json=payload(route="local", pilot_session_id=str(uuid4())))
+        assert response.status_code == 200
+        assert response.json()["prompt_version"] == ms.STABLE_VERSION
+        assert web.get(STATUS, headers=HEADERS).json()["prompt_canary_percent"] == 0
+
+
+def test_assignment_sticky_and_rollback_preserves_stable_default(sandbox, monkeypatch):
+    monkeypatch.setenv("KALKI_PROMPT_CANARY_PERCENT", "10")
+    generate = AsyncMock(side_effect=AssertionError("simulation must not call the provider"))
+    monkeypatch.setattr(ms.Studio, "generate", generate)
+    with TestClient(app) as web:
+        candidate, stable = pilot_examples(app.state.model_studio)
+        for _ in range(3):
+            r = web.post(RUN, headers=HEADERS, json=payload(route="local", pilot_session_id=candidate)).json()
+            assert r["mode"] == "simulate" and r["prompt_version"] == ms.CANARY_VERSION
+        assert web.post(RUN, headers=HEADERS, json=payload(route="local", pilot_session_id=stable)).json()["prompt_version"] == ms.STABLE_VERSION
+        assert web.post(RUN, headers=HEADERS, json=payload()).json()["prompt_version"] == ms.STABLE_VERSION
+    monkeypatch.setenv("KALKI_PROMPT_CANARY_PERCENT", "0")
+    with TestClient(app) as web:
+        assert web.post(RUN, headers=HEADERS, json=payload(route="local", pilot_session_id=candidate)).json()["prompt_version"] == ms.STABLE_VERSION
+    generate.assert_not_called()
+
+
+@pytest.mark.parametrize("override", [
+    {"route": "auto"}, {"route": "free"}, {"route": "paid"}, {"allow_remote": True}, {"allow_paid": True},
+])
+def test_pilot_rejects_hosted_or_fallback_routes(sandbox, monkeypatch, override):
+    generate = AsyncMock()
+    monkeypatch.setattr(ms.Studio, "generate", generate)
+    configure_paid(monkeypatch)
+    request = payload(route="local", mode="live", pilot_session_id=str(uuid4()))
+    with TestClient(app) as web:
+        assert web.post(RUN, headers=HEADERS, json={**request, **override}).status_code == 422
+        assert web.get(STATUS, headers=HEADERS).json()["reserved_5h"] == 0
+    generate.assert_not_called()
+
+
+def test_live_pilot_changes_only_system_prompt_and_does_not_trace(sandbox, monkeypatch):
+    import json
+    from unittest.mock import Mock
+
+    monkeypatch.setenv("KALKI_PROMPT_CANARY_PERCENT", "10")
+    monkeypatch.setenv("KALKI_LOCAL_MODEL", "same-model")
+    configure_paid(monkeypatch)
+    calls = []
+    def transport(request):
+        calls.append(json.loads(request.content))
+        assert request.url.host == "127.0.0.1"
+        return httpx.Response(200, json={"id": "mock", "object": "chat.completion", "created": 1, "model": "same-model", "choices": [
+            {"index": 0, "message": {"role": "assistant", "content": "ठीक।"}, "finish_reason": "stop"}
+        ]})
+
+    monkeypatch.setattr(ms.Studio, "http_client", staticmethod(lambda: httpx.AsyncClient(transport=httpx.MockTransport(transport))))
+    trace = Mock()
+    monkeypatch.setattr(ms.Studio, "trace", trace)
+    with TestClient(app) as web:
+        app.state.model_studio.trace_client = object()
+        candidate, stable = pilot_examples(app.state.model_studio)
+        for session in (stable, candidate):
+            r = web.post(RUN, headers=HEADERS, json=payload(route="local", mode="live", pilot_session_id=session))
+            assert r.status_code == 200 and r.json()["selected"] == "local"
+            assert r.json()["reserved_usd_micros"] == 0
+            assert session not in r.text
+    assert calls[0]["messages"][0]["content"] == ms.SYSTEM
+    assert calls[1]["messages"][0]["content"] == ms.CANARY_SYSTEM
+    calls[1]["messages"][0]["content"] = ms.SYSTEM
+    assert calls[0] == calls[1]
+    trace.assert_not_called()
+
+
+def test_live_pilot_rejects_non_loopback_local_provider(sandbox, monkeypatch):
+    monkeypatch.setenv("KALKI_LOCAL_MODEL", "fixture")
+    monkeypatch.setenv("KALKI_LOCAL_BASE_URL", "https://example.invalid/v1")
+    generate = AsyncMock()
+    monkeypatch.setattr(ms.Studio, "generate", generate)
+    with TestClient(app) as web:
+        r = web.post(RUN, headers=HEADERS, json=payload(route="local", mode="live", pilot_session_id=str(uuid4())))
+        assert r.status_code == 422
+    generate.assert_not_called()

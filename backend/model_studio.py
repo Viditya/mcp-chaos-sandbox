@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import sqlite3
@@ -10,6 +11,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal, TypedDict
+from urllib.parse import urlsplit
 from uuid import UUID
 
 import httpx2 as httpx
@@ -31,6 +33,9 @@ Tier = Literal["local", "free", "paid"]
 ORDER: tuple[Tier, ...] = ("local", "free", "paid")
 MAX_OUTPUT = 256
 SYSTEM = "You are KALKI Model Studio. Answer concisely. You have no tools. Do not claim to have performed any external action."
+CANARY_SYSTEM = SYSTEM + " Reply in the user's language unless asked otherwise. State uncertainty rather than inventing missing facts."
+STABLE_VERSION = "studio-v1"
+CANARY_VERSION = "studio-v2"
 FREE_URL = "https://openrouter.ai/api/v1"
 PAID_URL = "https://api.openai.com/v1"
 
@@ -53,6 +58,7 @@ class Provider:
 class Run(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
     run_id: UUID
+    pilot_session_id: UUID | None = None
     prompt: str = Field(min_length=1, max_length=2048)
     mode: Literal["simulate", "live"] = "simulate"
     route: Literal["auto", "local", "free", "paid"] = "auto"
@@ -73,11 +79,14 @@ class State(TypedDict, total=False):
     selected: Tier | None
     model: str | None
     new_reservation: int
+    prompt_version: str
 
 
 class Studio:
     def __init__(self, db: str):
         self.db = db
+        percent = positive_int("KALKI_PROMPT_CANARY_PERCENT")
+        self.canary_percent = percent if percent <= 10 else 0
         with closing(sqlite3.connect(self.db)) as con, con:
             con.execute("CREATE TABLE IF NOT EXISTS model_studio_budget (run_id TEXT PRIMARY KEY, ts INTEGER NOT NULL, ceiling INTEGER NOT NULL)")
             con.execute("CREATE INDEX IF NOT EXISTS model_studio_budget_ts ON model_studio_budget(ts)")
@@ -119,11 +128,29 @@ class Studio:
             graph.add_conditional_edges(source, self.next, edges)
         self.graph = graph.compile()
 
-    @staticmethod
-    def plan(state: State) -> dict:
+    def prompt_version(self, session_id: UUID | None) -> str:
+        if session_id is None or self.canary_percent == 0:
+            return STABLE_VERSION
+        digest = hashlib.sha256(b"kalki-studio-v2:" + session_id.bytes).digest()
+        bucket = int.from_bytes(digest[:8], "big") % 100
+        return CANARY_VERSION if bucket < self.canary_percent else STABLE_VERSION
+
+    def loopback_provider(self) -> bool:
+        provider = self.providers.get("local")
+        if provider is None:
+            return False
+        try:
+            endpoint = urlsplit(provider.url)
+            return (endpoint.scheme in {"http", "https"} and endpoint.username is None
+                    and endpoint.hostname in {"127.0.0.1", "::1", "localhost"})
+        except ValueError:
+            return False
+
+    def plan(self, state: State) -> dict:
         run = state["run"]
         return {"order": list(ORDER) if run.route == "auto" else [run.route], "attempts": [], "selected": None,
-                "answer": "", "model": None, "new_reservation": 0}
+                "answer": "", "model": None, "new_reservation": 0,
+                "prompt_version": self.prompt_version(run.pilot_session_id)}
 
     @staticmethod
     def next(state: State) -> str:
@@ -154,7 +181,7 @@ class Studio:
     def http_client() -> httpx.AsyncClient:
         return httpx.AsyncClient(timeout=10.0, trust_env=False, follow_redirects=False)
 
-    async def generate(self, provider: Provider, prompt: str) -> str:
+    async def generate(self, provider: Provider, prompt: str, system: str = SYSTEM) -> str:
         kwargs = {}
         if provider.tier == "free":
             kwargs["extra_body"] = {"provider": {"allow_fallbacks": False}, "max_tokens": MAX_OUTPUT}
@@ -164,7 +191,7 @@ class Studio:
             with httpx.Client(timeout=10.0, trust_env=False, follow_redirects=False) as sync_client:
                 model = ChatOpenAI(model=provider.model, base_url=provider.url, api_key=provider.key, use_responses_api=False,
                                    max_retries=0, timeout=10, http_async_client=client, http_client=sync_client, **kwargs)
-                reply = await model.ainvoke([SystemMessage(content=SYSTEM), HumanMessage(content=prompt)])
+                reply = await model.ainvoke([SystemMessage(content=system), HumanMessage(content=prompt)])
         if reply.response_metadata.get("finish_reason") in {"length", "max_tokens"}:
             raise TruncatedResponse()
         if not isinstance(reply.content, str) or not reply.content.strip():
@@ -198,7 +225,8 @@ class Studio:
                     return {"attempts": state["attempts"] + [{"tier": tier, "status": blocked, "ms": 0}]}
                 reserved = self.budget[0]
             try:
-                answer = await asyncio.wait_for(self.generate(provider, run.prompt), timeout=12)
+                system = CANARY_SYSTEM if state["prompt_version"] == CANARY_VERSION else SYSTEM
+                answer = await asyncio.wait_for(self.generate(provider, run.prompt, system), timeout=12)
                 status = "answered"
             except TruncatedResponse:
                 status = "response_truncated"
@@ -236,7 +264,8 @@ def status(request: Request, response: Response) -> dict:
     return {"providers": {tier: studio.providers[tier].model if tier in studio.providers else None for tier in ORDER},
             "reserved_5h": spent5, "reserved_7d": spent7,
             "limit_5h": studio.budget[1], "limit_7d": studio.budget[2],
-            "observability": studio.telemetry if studio.trace_client else "off"}
+            "observability": studio.telemetry if studio.trace_client else "off",
+            "prompt_canary_percent": studio.canary_percent}
 
 
 @router.post("/run")
@@ -245,12 +274,17 @@ async def execute(run: Run, request: Request, response: Response) -> dict:
     if run.mode == "live" and run.simulate_unavailable:
         raise HTTPException(422, "Simulated outages are only available in simulation mode.")
     studio: Studio = request.app.state.model_studio
+    if run.pilot_session_id is not None:
+        if run.route != "local" or run.allow_remote or run.allow_paid:
+            raise HTTPException(422, "Prompt pilot requires the local route without hosted consent.")
+        if run.mode == "live" and not studio.loopback_provider():
+            raise HTTPException(422, "Live prompt pilot requires a configured loopback model.")
     # Ambient LANGSMITH_TRACING must never export raw graph state or LLM payloads.
     started = datetime.now(timezone.utc)
     with tracing_context(enabled=False):
         result = await studio.graph.ainvoke({"run": run}, config={"recursion_limit": 8})
-    if studio.trace_client is not None and run.mode == "live":
+    if studio.trace_client is not None and run.mode == "live" and run.pilot_session_id is None:
         await run_in_threadpool(studio.trace, run, result, started)
     return {"run_id": str(run.run_id), "mode": run.mode, "selected": result["selected"],
-            "model": result["model"], "answer": result["answer"], "attempts": result["attempts"],
+            "model": result["model"], "prompt_version": result["prompt_version"], "answer": result["answer"], "attempts": result["attempts"],
             "reserved_usd_micros": result["new_reservation"]}
