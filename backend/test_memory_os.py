@@ -169,23 +169,12 @@ def test_sqlite_pinned_and_summary_survive_new_service_instance(tmp_path) -> Non
     assert restarted.get_summary("session").summary == "Tier 2 summary"
 
 
-def test_mcp_server_registers_memory_tools() -> None:
+def test_default_mcp_server_registers_only_read_tools() -> None:
     import asyncio
 
     registered = asyncio.run(mcp.list_tools())
     names = {tool.name for tool in registered}
-    assert names == {
-        "analyze_private_chat",
-        "propose_pinned_memory",
-        "read_pinned_memory",
-        "recall_memory",
-        "update_rolling_summary",
-        "write_graph_memory",
-        "search_graph_memory",
-        "index_document",
-        "search_documents",
-        "delete_document",
-    }
+    assert names == {"read_pinned_memory", "recall_memory", "search_graph_memory", "search_documents"}
 
 
 def test_mcp_recall_tool_assembles_pinned_and_rolling_tiers(tmp_path, monkeypatch) -> None:

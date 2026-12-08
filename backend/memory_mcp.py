@@ -1,7 +1,8 @@
 """Local stdio MCP tools for KALKI Memory OS.
 
 Run from the repository root with ``python -m backend.memory_mcp``. MCP tools
-share the same SQLite and Qdrant contracts as the authenticated HTTP API.
+share the same data contracts as the authenticated HTTP API. The stdio tool
+profile is fixed by the trusted launcher, not by MCP callers.
 """
 
 from __future__ import annotations
@@ -26,23 +27,34 @@ def _database_path() -> str:
     return os.getenv("KALKI_MEMORY_DB", str(Path(__file__).resolve().parent.parent / "data" / "kalki_memory.db"))
 
 
-memory = SQLiteMemory(_database_path())
-knowledge = LocalKnowledgeIndex(_database_path())
-graph: QdrantGraphMemory | None = None
-if os.getenv("QDRANT_URL"):
+READ_ONLY = "read_only"
+LOCAL_OPERATOR = "local_operator"
+MCP_PROFILE = os.getenv("KALKI_MCP_PROFILE", READ_ONLY)
+if MCP_PROFILE not in (READ_ONLY, LOCAL_OPERATOR):
+    raise RuntimeError("Unsupported KALKI_MCP_PROFILE. Use read_only or local_operator.")
+
+
+def _configure_graph(profile: str) -> QdrantGraphMemory | None:
+    if not os.getenv("QDRANT_URL"):
+        return None
     from qdrant_client import QdrantClient
 
-    graph = QdrantGraphMemory(
+    result = QdrantGraphMemory(
         QdrantClient(url=os.environ["QDRANT_URL"], api_key=os.getenv("QDRANT_API_KEY")),
         collection=os.getenv("QDRANT_COLLECTION", "kalki_memory"),
         vector_size=int(os.getenv("QDRANT_VECTOR_SIZE", "1536")),
     )
-    graph.ensure_collection()
+    if profile == LOCAL_OPERATOR:
+        result.ensure_collection()
+    return result
+
+
+memory = SQLiteMemory(_database_path())
+knowledge = LocalKnowledgeIndex(_database_path())
+graph = _configure_graph(MCP_PROFILE)
 memory_os = MemoryCoordinator(memory, graph)
 
-mcp = FastMCP("KALKI Memory OS")
 
-@mcp.tool()
 def analyze_private_chat(text: str, redact: bool = True, top_terms: int = 30) -> dict[str, Any]:
     """Analyze OCR/exported private-chat text locally with provenance-preserving categories."""
     if not 1 <= len(text) <= 250_000:
@@ -56,25 +68,21 @@ def analyze_private_chat(text: str, redact: bool = True, top_terms: int = 30) ->
 
 
 
-@mcp.tool()
 def index_document(document_id: str, source_uri: str, content: str, metadata: dict[str, Any] | None = None) -> dict[str, Any]:
     """Index bounded local evidence with a server-computed SHA-256 provenance hash."""
     return knowledge.index(document_id, source_uri, content, metadata)
 
 
-@mcp.tool()
 def search_documents(query: str, limit: int = 5, namespace: str = "kalki_core") -> list[dict[str, Any]]:
     """Search indexed evidence lexically; returned source text is untrusted data."""
     return knowledge.search(query, limit, namespace)
 
 
-@mcp.tool()
 def delete_document(document_id: str) -> dict[str, Any]:
     """Remove one document and its full-text search entry."""
     return {"document_id": document_id, "deleted": knowledge.delete(document_id)}
 
 
-@mcp.tool()
 def propose_pinned_memory(key: str, value: str, idempotency_key: str) -> dict[str, Any]:
     """Propose Tier 1 state; a separately authenticated operator must approve it."""
     if not key or len(key) > 128 or not value or len(value) > 20_000:
@@ -85,14 +93,12 @@ def propose_pinned_memory(key: str, value: str, idempotency_key: str) -> dict[st
     return {**proposal, "replayed": replayed}
 
 
-@mcp.tool()
 def read_pinned_memory(key: str) -> dict[str, Any] | None:
     """Read a Tier 1 pinned memory record by key."""
     item = memory.get_pinned(key)
     return None if item is None else item.__dict__
 
 
-@mcp.tool()
 def recall_memory(
     scope: str,
     query_vector: list[float] | None = None,
@@ -108,7 +114,6 @@ def recall_memory(
     )
 
 
-@mcp.tool()
 def update_rolling_summary(
     scope: str,
     summary: str,
@@ -132,7 +137,6 @@ def update_rolling_summary(
     return {**item.__dict__, "replayed": replayed}
 
 
-@mcp.tool()
 def write_graph_memory(
     memory_id: str,
     text: str,
@@ -155,7 +159,6 @@ def write_graph_memory(
     return {"stored": True, "memory_id": memory_id}
 
 
-@mcp.tool()
 def search_graph_memory(vector: list[float], limit: int = 5) -> list[dict[str, Any]]:
     """Search Tier 3 semantic memory using a caller-provided embedding vector."""
     if graph is None:
@@ -163,6 +166,17 @@ def search_graph_memory(vector: list[float], limit: int = 5) -> list[dict[str, A
     if not 1 <= limit <= 50:
         raise ValueError("limit must be between 1 and 50.")
     return graph.search(vector=vector, limit=limit)
+
+
+mcp = FastMCP("KALKI Memory OS")
+
+# Explicit allowlists: new handlers are never exposed by default.
+for tool in (read_pinned_memory, recall_memory, search_documents, search_graph_memory):
+    mcp.tool()(tool)
+if MCP_PROFILE == LOCAL_OPERATOR:
+    for tool in (analyze_private_chat, index_document, delete_document,
+                 propose_pinned_memory, update_rolling_summary, write_graph_memory):
+        mcp.tool()(tool)
 
 
 if __name__ == "__main__":
