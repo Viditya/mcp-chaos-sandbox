@@ -133,3 +133,64 @@ test("the browser watchdog aborts slow transport and does not start another oper
   assert.equal(invocations, 1);
   assert.equal(await withRunDeadline(async () => "done", 100), "done");
 });
+
+test("opening a known run issues one GET and cannot submit a fixture or Stop", async () => {
+  const { readTrackedRun, stopTrackedSyntheticRun } = await vite.ssrLoadModule("/runTransport.ts");
+  const runId = "dbaec6b2-bda2-4fbe-a136-342d9562f719";
+  const target = { apiBasePath: "/sandbox", runId: runId.toUpperCase(), token: " synthetic-auth ",
+    key: "must-not-be-sent", body: { unexpected: true } };
+  const requests = [];
+  const fetcher = async (url, init) => {
+    requests.push({ url, ...init });
+    return Response.json({ run_id: runId });
+  };
+  const decode = response => response.json();
+  const url = "/sandbox/api/v1/runs/" + runId;
+  assert.deepEqual(await readTrackedRun(target, decode, fetcher), { run_id: runId });
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, url);
+  assert.equal(requests[0].method, "GET");
+  assert.equal(requests[0].body, undefined);
+  assert.equal(requests[0].cache, "no-store");
+  assert.equal(requests[0].redirect, "error");
+  assert.deepEqual(requests[0].headers, { Authorization: "Bearer synthetic-auth" });
+  await stopTrackedSyntheticRun(target, decode, fetcher);
+  assert.deepEqual(requests.map(r => [r.method, r.url, r.body]), [
+    ["GET", url, undefined], ["POST", url + "/stop", "{}"],
+  ]);
+});
+
+test("failed, offline, or timed-out reads never fall back to POST or retry", async () => {
+  const { readTrackedRun } = await vite.ssrLoadModule("/runTransport.ts");
+  const target = { apiBasePath: "", runId: "dbaec6b2-bda2-4fbe-a136-342d9562f719", token: "test" };
+  const consume = response => {
+    if (!response.ok) throw new Error("Read rejected");
+    return response.json();
+  };
+  for (const status of [403, 404, 409, 500]) {
+    const calls = [];
+    await assert.rejects(readTrackedRun(target, consume, async (_, init) => {
+      calls.push(init.method);
+      return new Response(null, { status });
+    }), /Read rejected/);
+    assert.deepEqual(calls, ["GET"]);
+  }
+  const calls = [];
+  const interrupted = async (_, init) => { calls.push(init.method); throw new TypeError("offline"); };
+  await assert.rejects(readTrackedRun(target, consume, interrupted), { reason: "interrupted" });
+  await assert.rejects(readTrackedRun({ ...target, runId: "../execute" }, consume, interrupted), /Invalid run ID/);
+  await assert.rejects(readTrackedRun(target, consume, async (_, init) => {
+    calls.push(init.method);
+    return new Promise((_, reject) => init.signal.addEventListener("abort", reject, { once: true }));
+  }, 10), { reason: "timeout" });
+  await assert.rejects(readTrackedRun(target, consume, async (_, init) => {
+    calls.push(init.method);
+    const body = new ReadableStream({
+      start(controller) {
+        init.signal.addEventListener("abort", () => controller.error(new DOMException("Aborted", "AbortError")));
+      },
+    });
+    return new Response(body);
+  }, 10), { reason: "timeout" });
+  assert.deepEqual(calls, ["GET", "GET", "GET"]);
+});

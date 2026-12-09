@@ -3,7 +3,7 @@ import { getSavedReceipt, isRunEvent, RunReceipt, type RunEvent } from "./RunRec
 import { getWorkerEvidence, WorkerEvidence } from "./WorkerEvidence";
 
 import { isRunUuid, loadRunReference, saveRunReference, type RunReference } from "./runReference";
-import { RunTransportError, withRunDeadline } from "./runTransport";
+import { readTrackedRun, RunTransportError, stopTrackedSyntheticRun, withRunDeadline } from "./runTransport";
 
 function subscribeNetwork(notify: () => void) {
   window.addEventListener("online", notify);
@@ -71,12 +71,15 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     });
   }
   async function inspect(runId: string, stop = false) {
-    const result: Run = await request("/api/v1/runs/" + runId + (stop ? "/stop" : ""), stop ? {} : undefined, async response => {
-      if (!response.ok) throw new Error("Saved run status is unavailable. No new run was started.");
-      try { return await response.json(); }
+    const canonicalId = runId.toLowerCase();
+    const target = { apiBasePath, runId: canonicalId, token };
+    const result: Run = await (stop ? stopTrackedSyntheticRun : readTrackedRun)(target, async reply => {
+      if (reply.status === 401 || reply.status === 403) throw new Error("Check your sandbox token.");
+      if (!reply.ok) throw new Error("Saved run status is unavailable. No new run was started.");
+      try { return await reply.json(); }
       catch { throw new Error("Unable to read saved run status. Check this run again."); }
     });
-    if (!result || result.run_id !== runId || result.mode !== "synthetic" || !Object.prototype.hasOwnProperty.call(labels, result.execution)
+    if (!result || result.run_id !== canonicalId || result.mode !== "synthetic" || !Object.prototype.hasOwnProperty.call(labels, result.execution)
       || result.delivery !== "unknown" || !Array.isArray(result.events) || !result.events.every(isRunEvent)) throw new Error("Unexpected run status response.");
     const stops = result.events.filter(e => e.kind === "stop_recorded").length;
     if (result.execution === "stop_recorded" ? stops !== 1 || result.events.some(e => e.kind === "result_saved" || e.kind === "execution_deadline_reached") : stops !== 0)
