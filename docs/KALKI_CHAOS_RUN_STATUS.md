@@ -338,3 +338,13 @@ disconnect does not establish current evidence. If an already-submitted
 fixture returns a run ID, retain it but do not automatically read or retry
 after the disconnect. Browser connectivity is just a hint; tests simulate
 events and transport and do not certify Android behavior.
+
+### Batch 16: Stop status and receipt
+
+When Stop is activated, focus moves to the persistent live status before
+the button disappears. Pending confirmation and confirmed Stop have
+different wording. A Stop receipt requires one valid Stop event, with
+no conflicting save or deadline event; the receipt exposes its server
+event number and timestamp without claiming local save or delivery.
+Automated checks cover markup and evidence; keyboard and TalkBack
+behavior still need a browser/device check.

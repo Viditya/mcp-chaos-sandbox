@@ -16,15 +16,32 @@ export function getSavedReceipt(run: RunEvidence): RunEvent | null {
   return saves.length === 1 ? saves[0] : null;
 }
 
-export function RunReceipt({ receipt }: { receipt: RunEvent | null }) {
+export function getStopReceipt(run: RunEvidence): RunEvent | null {
+  if (run.execution !== "stop_recorded" || !run.events.every(isRunEvent)) return null;
+  if (run.events.some(event => event.kind === "execution_deadline_reached" || event.kind === "result_saved")) return null;
+  const stops = run.events.filter(event => event.kind === "stop_recorded");
+  return stops.length === 1 ? stops[0] : null;
+}
+
+export function RunReceipt({ receipt, stopReceipt = null }: { receipt: RunEvent | null; stopReceipt?: RunEvent | null }) {
+  const saved = stopReceipt ? null : receipt;
+  const stopped = receipt ? null : stopReceipt;
   return <dl aria-label="Run receipt">
+    {stopped && <>
+      <dt>Stop</dt>
+      <dd><strong>Stop recorded by server.</strong> Server event #{stopped.seq} ·{" "}
+        <time dateTime={new Date(stopped.at * 1000).toISOString()}>
+          {new Date(stopped.at * 1000).toLocaleString()}
+        </time>
+      </dd>
+    </>}
     <dt>Local result</dt>
-    <dd>{receipt ? <>
-      <strong>Local save: verified.</strong> Server event #{receipt.seq} ·{" "}
-      <time dateTime={new Date(receipt.at * 1000).toISOString()}>
-        {new Date(receipt.at * 1000).toLocaleString()}
+    <dd>{saved ? <>
+      <strong>Local save: verified.</strong> Server event #{saved.seq} ·{" "}
+      <time dateTime={new Date(saved.at * 1000).toISOString()}>
+        {new Date(saved.at * 1000).toLocaleString()}
       </time>
-    </> : "Local save: not confirmed."}</dd>
+    </> : stopped ? "No result can be saved for this run." : "Local save: not confirmed."}</dd>
     <dt>External delivery</dt>
     <dd>External delivery: not verified.</dd>
   </dl>;
