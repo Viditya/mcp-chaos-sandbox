@@ -65,3 +65,13 @@ digest. These cases have distinct machine-readable reasons. A later healthy
 lookup may recover the same object and index it once; the reason is not a
 permanent failure or a live delivery acknowledgement. Do not pick a winner
 from contradictory evidence or treat malformed responses as a missing file.
+
+## Scope preflight with synthetic grants
+
+An offline preflight models explicit create and read-back capabilities for an
+exact account and folder. A read grant is not a write grant. Empty, expired,
+revoked, wildcard, ambiguous, or mismatched grants cannot authorize the
+fixture. The real provider path is deliberately absent; this does not verify
+Google scope strings or credentials. The next offline rehearsal must check
+the appropriate grant before each effect, including after restart. A live
+rehearsal needs separate consent and a dedicated staging destination.
