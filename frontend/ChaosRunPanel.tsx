@@ -1,5 +1,5 @@
 import { useRef, useState, useSyncExternalStore } from "react";
-import { getSavedReceipt, isRunEvent, RunReceipt, type RunEvent } from "./RunReceipt";
+import { getSavedReceipt, getStopReceipt, isRunEvent, RunReceipt, type RunEvent } from "./RunReceipt";
 import { getWorkerEvidence, WorkerEvidence } from "./WorkerEvidence";
 
 import { isRunUuid, loadRunReference, saveRunReference, type RunReference } from "./runReference";
@@ -29,6 +29,8 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
   const [overlapId, setOverlapId] = useState("");
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
+  const [stopPending, setStopPending] = useState(false);
+  const statusRef = useRef<HTMLParagraphElement>(null);
   const inFlight = useRef(false);
   const [network] = useState(() => createRunNetwork(() => navigator.onLine === false, () => window));
   const { offline, generation } = useSyncExternalStore(network.subscribe, network.getSnapshot, initialNetworkSnapshot);
@@ -39,6 +41,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
   const [message, setMessage] = useState("");
   const [storageWarning, setStorageWarning] = useState("");
   const receipt = run ? getSavedReceipt(run) : null;
+  const stopReceipt = run ? getStopReceipt(run) : null;
   const labels = {
     lease_open: "Lease open. This does not confirm a live worker.",
     result_saved: receipt ? "Result saved by server." : "Result save evidence is incomplete. Check this run again.",
@@ -79,8 +82,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     });
     if (!result || result.run_id !== canonicalId || result.mode !== "synthetic" || !Object.prototype.hasOwnProperty.call(labels, result.execution)
       || result.delivery !== "unknown" || !Array.isArray(result.events) || !result.events.every(isRunEvent)) throw new Error("Unexpected run status response.");
-    const stops = result.events.filter(e => e.kind === "stop_recorded").length;
-    if (result.execution === "stop_recorded" ? stops !== 1 || result.events.some(e => e.kind === "result_saved" || e.kind === "execution_deadline_reached") : stops !== 0)
+    if (result.execution === "stop_recorded" ? !getStopReceipt(result) : result.events.some(e => e.kind === "stop_recorded"))
       throw new Error("Stop evidence is inconsistent. Check this run again.");
     requireSameConnection(requestGeneration);
     setObserved({ value: result, generation: requestGeneration });
@@ -89,6 +91,11 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     if (!isRunUuid(runId) || inFlight.current || !network.isCurrent(generation)) return;
     const requestGeneration = generation;
     inFlight.current = true;
+    if (stop) {
+      // The clicked button disappears. Move focus before removing it.
+      statusRef.current?.focus();
+      setStopPending(true);
+    }
     setBusy(true);
     setMessage("");
     setObserved(null);
@@ -104,6 +111,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
           ? "Connection changed. Open the same run again to check status."
           : "Could not open this run. Check the run ID and sandbox token. No new run was started.");
     } finally {
+      if (stop) setStopPending(false);
       inFlight.current = false;
       setBusy(false);
     }
@@ -199,16 +207,19 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
       {run?.execution === "lease_open" && <button type="button" disabled={busy || offline || !token.trim()}
         onClick={() => void openExisting(run.run_id, true)}>Stop synthetic run</button>}
     </div>
-    <p role="status">{initial.unavailable ? "Run references unavailable in this tab. Nothing was submitted." :
-      offline ? "Browser reports offline. Reconnect to continue; nothing retries automatically." :
-      busy ? "Waiting for server. This does not confirm a live run." : message || (run ? labels[run.execution] :
-        generation > 0 && (pending || overlapId) ? "Connection restored. Check the same run before taking another action." : pending ?
-        "Saved reference found. Enter the token to check." : "No tracked run in this tab.")}</p>
+    <p ref={statusRef} role="status" aria-live="polite" aria-atomic="true" tabIndex={-1}>
+      {offline ? "Browser reports offline. Reconnect to continue; nothing retries automatically." :
+        stopPending ? "Stop requested. Waiting for server confirmation." :
+        busy ? "Waiting for server. This does not confirm a live run." : message || (run ? labels[run.execution] :
+          generation > 0 && (pending || overlapId) ? "Connection restored. Check the same run before taking another action." : pending ?
+          "Saved reference found. Enter the token to check." : initial.unavailable ?
+          "Saved references unavailable in this tab. You can still open an existing run by ID." : "No tracked run in this tab.")}
+    </p>
     {storageWarning && <p role="alert">{storageWarning}</p>}
     {(run?.run_id || pending?.runId) && <p>Run ID: <code style={{ overflowWrap: "anywhere" }}>{run?.run_id || pending?.runId}</code></p>}
     {run && <>
       <WorkerEvidence evidence={getWorkerEvidence(run.events)} />
-      <RunReceipt receipt={receipt} />
+      <RunReceipt receipt={receipt} stopReceipt={stopReceipt} />
       <button lang="hi" type="button" disabled={busy || offline || !token.trim()}
         onClick={() => void checkHindiDelivery(run.run_id)}>डिलीवरी की स्थिति देखें</button>
       {hindiDelivery && <p lang="hi" aria-live="polite">डिलीवरी की पुष्टि नहीं हुई। तारीख: अज्ञात।</p>}

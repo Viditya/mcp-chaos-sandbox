@@ -248,3 +248,34 @@ test("a reply spanning a connection loss needs a fresh explicit read", async () 
   assert.deepEqual(calls, ["GET", "GET"]);
   dispose();
 });
+
+test("Stop receipt exposes a timestamp without claiming a saved result or external delivery", async () => {
+  const { getStopReceipt } = await vite.ssrLoadModule("/RunReceipt.tsx");
+  const stop = { ...saved, kind: "stop_recorded" };
+  const stopped = { execution: "stop_recorded", events: [claim, stop] };
+  assert.equal(getStopReceipt(stopped), stop);
+  const html = renderToStaticMarkup(createElement(RunReceipt, { receipt: null, stopReceipt: getStopReceipt(stopped) }));
+  assert.match(html, /Stop recorded by server/);
+  assert.match(html, /<time dateTime=/i);
+  assert.match(html, /No result can be saved for this run/);
+  assert.match(html, /External delivery: not verified/);
+  assert.doesNotMatch(html, /Local save: verified/);
+  for (const input of [
+    { ...stopped, execution: "lease_open" },
+    { ...stopped, events: [claim] },
+    { ...stopped, events: [claim, stop, { ...stop, seq: 3 }] },
+    { ...stopped, events: [claim, stop, { ...saved, seq: 3 }] },
+    { ...stopped, events: [claim, stop, { ...saved, seq: 3, kind: "execution_deadline_reached" }] },
+    { ...stopped, events: [claim, { ...stop, at: NaN }] },
+  ]) {
+    assert.equal(getStopReceipt(input), null);
+  }
+});
+
+test("run panel renders a persistent focusable live status", async () => {
+  const { ChaosRunPanel } = await vite.ssrLoadModule("/ChaosRunPanel.tsx");
+  const html = renderToStaticMarkup(createElement(ChaosRunPanel, { apiBasePath: "" }));
+  assert.match(html, /<p role="status" aria-live="polite" aria-atomic="true" tabindex="-1">/i);
+  assert.match(html, /You can still open an existing run by ID/);
+  assert.match(html, /Open existing run/);
+});
