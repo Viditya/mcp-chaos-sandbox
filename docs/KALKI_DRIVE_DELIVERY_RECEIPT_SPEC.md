@@ -35,3 +35,13 @@ fixture confirmation only. This helper does not independently retrieve the
 observations or verify their timestamps, and is not wired into the API.
 Live delivery remains unknown. Validate durable readback with fake providers
 before wiring a live adapter separately.
+
+## Offline lost-acknowledgement matrix
+
+The test injects failures immediately before/after fake provider and SQLite
+commit boundaries, then reopens both stores. A lost response with no provider
+match remains submitted, with zero retries to the provider. A committed object
+is reused, never recreated. Once the receipt is committed, replay returns the
+recorded object without reading the provider or indexing again. The matrix
+tests sequential recovery only; concurrent contenders and process termination
+need separate coverage. No Google Drive calls are made.
