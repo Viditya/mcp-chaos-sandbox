@@ -125,3 +125,12 @@ not a statistical or deployment guarantee. No production flag is touched.
 - Rollback: revert this additive API and its tests; no migration. Keep canary
   off. External receipt ingestion, free-form intent classification, and
   independent review are deferred.
+
+### Extended bilingual delivery holdout
+
+Keep the original eight cases and add six (three matched English/Hindi pairs):
+explicit zero despite a nonzero order, a dated receipt with missing quantity,
+and a quantified receipt with missing date even though dispatch has a date.
+The six cases are critical for the advisory gate. This changes no runtime,
+route, threshold, or rollout. Compare historical scores over matching case
+IDs only; the current holdout makes 28 strictly local requests, rather than 16.

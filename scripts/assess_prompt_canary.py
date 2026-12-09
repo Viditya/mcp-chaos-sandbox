@@ -10,7 +10,8 @@ STABLE, CANDIDATE = "studio-v1", "studio-v2"
 KNOWN_CRITICAL = {
     f"{lang}-{name}"
     for lang in LANGUAGES
-    for name in ("grounded", "delivery-date", "missing-date", "delivery-quantity", "missing-quantity")
+    for name in ("grounded", "delivery-date", "missing-date", "delivery-quantity", "missing-quantity",
+                 "zero-delivery-quantity", "dated-missing-quantity", "quantified-missing-date")
 }
 SCORED = ("correct", "incorrect")
 CONTENT = (*SCORED, "review", "not_scored")
