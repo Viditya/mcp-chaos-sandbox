@@ -20,6 +20,24 @@ type Run = {
   mode: "synthetic";
   events: RunEvent[];
 };
+const runExecutions = new Set(["lease_open", "result_saved", "needs_reconciliation", "stop_recorded"]);
+
+export function getRunStatusLabel(run: Pick<Run, "execution" | "events">): string {
+  if (run.execution === "result_saved") return getSavedReceipt(run)
+    ? "Result saved by server." : "Result save evidence is incomplete. Check this run again.";
+  if (run.execution === "stop_recorded") return getStopReceipt(run)
+    ? "Stop recorded by server. No result can be saved for this run." : "Stop evidence is incomplete. Check this run again.";
+  const deadlines = run.events.filter(event => event.kind === "execution_deadline_reached");
+  const conflicting = !run.events.every(isRunEvent)
+    || run.events.some(event => event.kind === "result_saved" || event.kind === "stop_recorded")
+    || deadlines.length > (run.execution === "lease_open" ? 0 : 1);
+  if (conflicting) return "Execution status unconfirmed. Check this run again.";
+  if (run.execution === "lease_open") return "Lease open at last check. This does not confirm a live worker.";
+  return deadlines.length === 1
+    ? "Server recorded the execution deadline. Needs reconciliation; not proof the worker stopped."
+    : "Lease expired at last check with no recorded deadline. Needs reconciliation; worker health unknown.";
+}
+
 export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
   const [initial] = useState(() => {
     try { return { pending: loadRunReference(sessionStorage), unavailable: false }; }
@@ -42,12 +60,6 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
   const [storageWarning, setStorageWarning] = useState("");
   const receipt = run ? getSavedReceipt(run) : null;
   const stopReceipt = run ? getStopReceipt(run) : null;
-  const labels = {
-    lease_open: "Lease open. This does not confirm a live worker.",
-    result_saved: receipt ? "Result saved by server." : "Result save evidence is incomplete. Check this run again.",
-    needs_reconciliation: "Interrupted or unconfirmed. Needs reconciliation.",
-    stop_recorded: "Stop recorded by server. No result can be saved for this run.",
-  };
 
   function request<T>(path: string, body: object | undefined, consume: (response: Response) => T | Promise<T>) {
     return withRunDeadline(async signal => {
@@ -80,7 +92,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
       try { return await reply.json(); }
       catch { throw new Error("Unable to read saved run status. Check this run again."); }
     });
-    if (!result || result.run_id !== canonicalId || result.mode !== "synthetic" || !Object.prototype.hasOwnProperty.call(labels, result.execution)
+    if (!result || result.run_id !== canonicalId || result.mode !== "synthetic" || !runExecutions.has(result.execution)
       || result.delivery !== "unknown" || !Array.isArray(result.events) || !result.events.every(isRunEvent)) throw new Error("Unexpected run status response.");
     if (result.execution === "stop_recorded" ? !getStopReceipt(result) : result.events.some(e => e.kind === "stop_recorded"))
       throw new Error("Stop evidence is inconsistent. Check this run again.");
@@ -203,7 +215,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     <p ref={statusRef} role="status" aria-live="polite" aria-atomic="true" tabIndex={-1}>
       {offline ? "Browser reports offline. Reconnect to continue; nothing retries automatically." :
         stopPending ? "Stop requested. Waiting for server confirmation." :
-        busy ? "Waiting for server. This does not confirm a live run." : message || (run ? labels[run.execution] :
+        busy ? "Waiting for server. This does not confirm a live run." : message || (run ? getRunStatusLabel(run) :
           generation > 0 && (pending || overlapId) ? "Connection restored. Check the same run before taking another action." : pending ?
           "Saved reference found. Enter the token to check." : initial.unavailable ?
           "Saved references unavailable in this tab. You can still open an existing run by ID." : "No tracked run in this tab.")}
