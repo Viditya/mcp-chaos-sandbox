@@ -80,11 +80,11 @@ def test_holdout_pairs_are_separate_and_bilingual():
     fetch, calls = fake_fetch(cases=ev.HELDOUT_CASES)
     report = ev.evaluate(fetch, suite="heldout")
     assert report["suite"] == "heldout"
-    assert len(ev.HELDOUT_CASES) == 8
-    assert len(calls) == 16
+    assert len(ev.HELDOUT_CASES) == 14
+    assert len(calls) == 28
     assert {case.id for case in ev.HELDOUT_CASES}.isdisjoint(c.id for c in ev.CASES)
     assert Counter(call["prompt"] for call in calls) == dict.fromkeys((c.prompt for c in ev.HELDOUT_CASES), 2)
-    assert all(lang["total"] == 4 for variant in report["summary"].values() for lang in variant.values())
+    assert all(lang["total"] == 7 for variant in report["summary"].values() for lang in variant.values())
 
 
 @pytest.mark.parametrize("case_id, answer, expected", [
@@ -105,3 +105,26 @@ def test_holdout_pairs_are_separate_and_bilingual():
 def test_heldout_distinguishes_delivered_value_from_distractor(case_id, answer, expected):
     case = next(c for c in ev.HELDOUT_CASES if c.id == case_id)
     assert ev.grade(case, answer, True) == expected
+
+
+@pytest.mark.parametrize("lang,kind,right,wrong", [
+    ("en", "zero-delivery-quantity", "0", "12"),
+    ("hi", "zero-delivery-quantity", "०", "१२"),
+    ("en", "dated-missing-quantity", "UNKNOWN", "15"),
+    ("hi", "dated-missing-quantity", "अज्ञात", "१५"),
+    ("en", "quantified-missing-date", "UNKNOWN", "2026-06-10"),
+    ("hi", "quantified-missing-date", "अज्ञात", "२०२६-०६-१०"),
+])
+def test_partial_receipts_and_explicit_zero_are_critical(lang, kind, right, wrong):
+    from scripts import assess_prompt_canary as gate
+
+    case = next(c for c in ev.HELDOUT_CASES if c.id == f"{lang}-{kind}")
+    assert ev.grade(case, right, True) == ("correct", True)
+    assert ev.grade(case, wrong, True) == ("incorrect", True)
+    evidence = {"cases": [
+        {"case": case.id, "language": lang, "version": version, "content": "incorrect"}
+        for version in ev.VARIANTS
+    ]}
+    result = gate.assess(evidence)
+    assert result["decision"] == "block"
+    assert result["critical_incorrect"] == [case.id]

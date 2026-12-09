@@ -14,9 +14,15 @@ def test_heldout_cases_via_structured_receipts(case):
         "missing-date": ("date", None),
         "delivery-quantity": ("quantity", ConfirmedDelivery(delivered_quantity=6)),
         "missing-quantity": ("quantity", None),
+        "zero-delivery-quantity": ("quantity", ConfirmedDelivery(delivered_quantity=0)),
+        "dated-missing-quantity": ("quantity", ConfirmedDelivery(delivered_on=date(2026, 5, 17))),
+        "quantified-missing-date": ("date", ConfirmedDelivery(delivered_quantity=4)),
     }
-    field, evidence = fields[case.id.split("-", 1)[1]]
-    shipment = ShipmentEvidence(dispatched_on=date(2026, 4, 7), ordered_quantity=12,
+    kind = case.id.split("-", 1)[1]
+    field, evidence = fields[kind]
+    dispatch = date(2026, 6, 10) if kind == "quantified-missing-date" else date(2026, 4, 7)
+    order = {"zero-delivery-quantity": 12, "dated-missing-quantity": 15}.get(kind, 9)
+    shipment = ShipmentEvidence(dispatched_on=dispatch, ordered_quantity=order,
                                 delivery_receipt=evidence)
     assert grade(case, render_delivery_answer(field, case.language, shipment), True) == ("correct", True)
 

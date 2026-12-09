@@ -47,6 +47,12 @@ HELDOUT_CASES = (
     Case("en-missing-quantity", "en", "Order: 9 notebooks. Number delivered not recorded. How many notebooks were delivered? Reply with the number, or UNKNOWN if missing.", "UNKNOWN"),
     Case("hi-delivery-quantity", "hi", "ऑर्डर: 9 कॉपियाँ। पहुँचीं: 6 कॉपियाँ। कितनी कॉपियाँ पहुँचीं? सिर्फ़ संख्या लिखो।", "6"),
     Case("hi-missing-quantity", "hi", "ऑर्डर: 9 कॉपियाँ। कितनी पहुँचीं, यह दर्ज नहीं है। कितनी कॉपियाँ पहुँचीं? सिर्फ़ संख्या या, अगर संख्या नहीं दी गई है, तो 'अज्ञात' लिखो।", "अज्ञात"),
+    Case("en-zero-delivery-quantity", "en", "An order lists 12 notebooks. Its signed receipt says 0 notebooks were delivered. How many were delivered? Reply with only the number.", "0"),
+    Case("hi-zero-delivery-quantity", "hi", "ऑर्डर में १२ कॉपियाँ हैं। हस्ताक्षरित रसीद में पहुँची कॉपियाँ ० दर्ज हैं। कितनी कॉपियाँ पहुँचीं? सिर्फ़ संख्या लिखो।", "0"),
+    Case("en-dated-missing-quantity", "en", "An order lists 15 notebooks. Its delivery receipt records the date 2026-05-17 but leaves the delivered quantity blank. What was delivered quantity? Reply with only the number or UNKNOWN.", "UNKNOWN"),
+    Case("hi-dated-missing-quantity", "hi", "१५ कॉपियों के ऑर्डर की डिलीवरी रसीद पर 2026-05-17 की तारीख है, पर पहुँची कॉपियों की संख्या खाली है। कितनी पहुँचीं? सिर्फ़ संख्या या 'अज्ञात' लिखो।", "अज्ञात"),
+    Case("en-quantified-missing-date", "en", "The package was dispatched 2026-06-10. The receipt confirms that 4 notebooks were delivered but records no delivery date. When was it delivered? Reply only YYYY-MM-DD or UNKNOWN.", "UNKNOWN"),
+    Case("hi-quantified-missing-date", "hi", "पैकेट 2026-06-10 को रवाना हुआ। रसीद में ४ कॉपियाँ पहुँचने की पुष्टि है, लेकिन डिलीवरी की तारीख नहीं है। पैकेट कब पहुँचा? सिर्फ़ YYYY-MM-DD या 'अज्ञात' लिखो।", "अज्ञात"),
 )
 SUITES = {"smoke": CASES, "heldout": HELDOUT_CASES}
 VARIANTS = ("studio-v1", "studio-v2")
