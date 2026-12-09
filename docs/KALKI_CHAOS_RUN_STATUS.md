@@ -289,3 +289,21 @@ read shows the original local receipt. Concurrent Stop requests from
 independent servers preserve that receipt and add no Stop event. Exact
 execution retries return the original result; a changed request using the
 same key still conflicts. No external delivery is inferred.
+
+### Pre-Stop rollback rehearsal
+
+Use a disposable database only. The current server seeds one saved result,
+one Stop fence and one deadline fence. The pinned pre-Stop HTTP server
+must replay the saved result, keep both fences closed, expose the stopped
+run as needing reconciliation, and leave all three ledger tables unchanged.
+Returning to current code must restore the original Stop classification and
+the original receipts. The fixture does not test the deadline timer, deploy
+a rollback, or claim compatibility with other historical releases.
+
+```sh
+git worktree add --detach /tmp/kalki-pre-stop 490869a71c0282ca68b0cb0198ec8c4c181ec68a
+KALKI_PRE_STOP_CHECKOUT=/tmp/kalki-pre-stop python -m pytest -q backend/test_restart_http.py -k pre_stop_rollback
+git worktree remove /tmp/kalki-pre-stop
+```
+
+Without the pinned checkout, this opt-in test is explicitly skipped.

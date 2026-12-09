@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import subprocess
 import sys
 import time
@@ -383,3 +384,100 @@ def test_late_stop_preserves_saved_result_when_execute_reply_was_lost(tmp_path):
             changed = {**payload, "intent_query": "Changed payload"}
             assert call(operator, execute, changed)[:2] == (409, None)
             assert call(operator, path) == saved
+
+
+def test_pre_stop_rollback_keeps_saved_result_and_terminal_fences(tmp_path):
+    """Run against the real pinned pre-Stop server, never a simulated old schema."""
+    legacy_dir = os.environ.get("KALKI_PRE_STOP_CHECKOUT")
+    if not legacy_dir:
+        pytest.skip("See the rollback rehearsal in docs/KALKI_CHAOS_RUN_STATUS.md.")
+    legacy_root = Path(legacy_dir).resolve()
+    assert subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=legacy_root, text=True).strip() == (
+        "490869a71c0282ca68b0cb0198ec8c4c181ec68a"
+    )
+    assert not subprocess.check_output(
+        ["git", "status", "--porcelain", "--untracked-files=all"], cwd=legacy_root, text=True
+    ).strip(), "Use a clean checkout of the pinned rollback revision."
+
+    token = uuid4().hex + uuid4().hex
+    db_path = tmp_path / "rollback.db"
+    env = {"PATH": os.defpath, "SANDBOX_BEARER_TOKEN": token, "KALKI_MEMORY_DB": str(db_path),
+           "KALKI_PAID_ENABLED": "0", "KALKI_OBSERVABILITY": "off"}
+    execute = "/api/v1/chaos/execute"
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+    def call(origin, path, body=None):
+        request = Request(origin + path, data=json.dumps(body).encode() if body is not None else None,
+                          headers=headers)
+        try:
+            response = build_opener(ProxyHandler({})).open(request, timeout=10)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            return response.code, response.headers.get("X-KALKI-Run-ID"), json.load(response)
+
+    def rows():
+        with sqlite3.connect(db_path) as db:
+            return [
+                db.execute("SELECT * FROM idempotency_records ORDER BY operation,idempotency_key").fetchall(),
+                db.execute("SELECT * FROM chaos_runs ORDER BY run_id").fetchall(),
+                db.execute("SELECT * FROM chaos_run_events ORDER BY seq").fetchall(),
+            ]
+
+    # Construct both terminal orders deterministically just before the result would
+    # commit, using the real ledger transactions. This does not exercise the timer.
+    seed = START.replace('uvicorn.run(', '''
+real_complete = run_ledger.RunLedger.complete
+def seed_terminal(self, key, run_id, result):
+    if key == "rollback-stopped":
+        self.stop(run_id)
+    if key == "rollback-deadline":
+        assert self.record_deadline(key, run_id)
+    return real_complete(self, key, run_id, result)
+run_ledger.RunLedger.complete = seed_terminal
+uvicorn.run(''', 1)
+
+    payloads = {
+        name: {"session_id": f"rollback-{name}", "idempotency_key": f"rollback-{name}",
+               "intent_query": "Synthetic rollback fixture", "intent_confidence": 1,
+               "target_sandbox": "chaos-harness"}
+        for name in ("saved", "stopped", "deadline")
+    }
+
+    with server(tmp_path, env, "seed-terminal", start=seed) as (_, origin):
+        replies = {name: call(origin, execute, payload) for name, payload in payloads.items()}
+        assert [r[0] for r in replies.values()] == [200, 409, 409]
+        ids = {name: r[1] for name, r in replies.items()}
+        assert all(ids.values()) and len(set(ids.values())) == 3
+        paths = {name: f"/api/v1/runs/{rid}" for name, rid in ids.items()}
+        receipts = {name: call(origin, path)[2] for name, path in paths.items()}
+        assert [r["execution"] for r in receipts.values()] == [
+            "result_saved", "stop_recorded", "needs_reconciliation"]
+        assert [r["events"][-1]["kind"] for r in receipts.values()] == [
+            "result_saved", "stop_recorded", "execution_deadline_reached"]
+        assert receipts["stopped"]["lease_until"] == 0
+        assert all(r["delivery"] == "unknown" for r in receipts.values())
+
+    before = rows()
+    with server(tmp_path, env, "pre-stop", root=legacy_root) as (_, origin):
+        for name, path in paths.items():
+            expected = dict(receipts[name])
+            if name == "stopped":
+                expected["execution"] = "needs_reconciliation"
+            status, _, receipt = call(origin, path)
+            assert status == 200 and receipt == expected
+            retry = call(origin, execute, payloads[name])
+            if name == "saved":
+                assert retry == replies[name]
+            else:
+                assert retry[:2] == (409, ids[name])
+                assert "needs reconciliation" in retry[2]["detail"]
+        assert call(origin, paths["stopped"] + "/stop", {})[0] == 404
+    assert rows() == before
+
+    with server(tmp_path, env, "restore-current") as (_, origin):
+        for name, path in paths.items():
+            assert call(origin, path)[2] == receipts[name]
+            assert call(origin, path + "/stop", {})[2] == receipts[name]
+        assert call(origin, execute, payloads["saved"]) == replies["saved"]
+    assert rows() == before
