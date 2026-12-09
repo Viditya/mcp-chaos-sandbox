@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 import anyio
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from mcp.types import CallToolResult, TextContent
+from mcp.types import CallToolResult, ListToolsResult, TextContent
 
 from backend.knowledge_index import LocalKnowledgeIndex
 
@@ -25,6 +25,20 @@ DOCUMENT = "mcp-smoke-marker"
 MARKER = "kalkismokemarker Offline fixture"
 SOURCE = "fixture://kalki/mcp-smoke"
 ROOT = Path(__file__).resolve().parents[1]
+
+# Deliberately independent of server registration. A new tool requires review
+# before it can be accepted by the fixture probe.
+EXPECTED_READ_TOOLS = ("read_pinned_memory", "recall_memory", "search_documents", "search_graph_memory")
+
+
+def verify_read_tools(result: ListToolsResult) -> list[str]:
+    names = sorted(tool.name for tool in result.tools)
+    if result.nextCursor is not None or names != list(EXPECTED_READ_TOOLS):
+        raise RuntimeError("The read-only MCP tool list is incomplete or unexpected.")
+    schema = next(tool.inputSchema for tool in result.tools if tool.name == "search_documents")
+    if "query" not in schema.get("required", []) or "namespace" not in schema.get("properties", {}):
+        raise RuntimeError("The read-only fixture tool input contract did not match.")
+    return names
 
 
 def verify_search(result: CallToolResult) -> None:
@@ -48,7 +62,7 @@ def verify_search(result: CallToolResult) -> None:
         raise RuntimeError("MCP search did not return exactly the expected fixture and provenance.")
 
 
-async def probe() -> dict[str, str]:
+async def probe() -> dict[str, str | list[str]]:
     with TemporaryDirectory(prefix="kalki-mcp-smoke-") as directory:
         database = str(Path(directory) / "fixture.sqlite")
         index = LocalKnowledgeIndex(database)
@@ -66,17 +80,13 @@ async def probe() -> dict[str, str]:
                 if (initialized.serverInfo.name != "KALKI Memory OS" or not initialized.protocolVersion
                         or initialized.capabilities.tools is None):
                     raise RuntimeError("Unexpected MCP server identity or capabilities.")
-                listed = await session.list_tools()
-                tools = [tool for tool in listed.tools if tool.name == "search_documents"]
-                if (len(tools) != 1 or "query" not in tools[0].inputSchema.get("required", [])
-                        or "namespace" not in tools[0].inputSchema.get("properties", {})):
-                    raise RuntimeError("The read-only fixture tool contract did not match.")
+                read_only_tools = verify_read_tools(await session.list_tools())
                 response = await session.call_tool("search_documents", {
                     "query": "kalkismokemarker", "namespace": NAMESPACE, "limit": 2,
                 })
                 verify_search(response)
         return {"status": "verified", "scope": "local_synthetic_stdio", "protocol_version": initialized.protocolVersion,
-                "server": initialized.serverInfo.name, "tool": "search_documents", "document_id": DOCUMENT}
+                "server": initialized.serverInfo.name, "tool": "search_documents", "document_id": DOCUMENT, "read_only_tools": read_only_tools}
 
 
 if __name__ == "__main__":
