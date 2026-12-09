@@ -92,3 +92,13 @@ automatic retries. A live adapter and evidence binding still need implementation
 and verification. Run read-only preflight, then create once, verify by
 independent object read-back and index receipt; halt on ambiguous evidence.
 Clean up only if the approval covers cleanup. No live mode exists here.
+
+### Hard-exit checkpoint coverage (local fixture only)
+
+Exercise two interruption boundaries with an abrupt child-process exit:
+after the fake provider commits but before indexing, and after the local
+index commits but before the receipt. Before recovery, check the persisted
+outbox, index, and fake object independently. A fresh process must reconcile
+the same operation without another create, confirm the original object, and
+leave exactly one searchable row with the expected digest. This fixture does
+not establish production recovery or authorize a live Drive write.
