@@ -307,3 +307,14 @@ git worktree remove /tmp/kalki-pre-stop
 ```
 
 Without the pinned checkout, this opt-in test is explicitly skipped.
+
+### Opening a known run is read-only
+
+The same-tab Check and cross-tab Open actions fetch a single authenticated
+GET for a known UUID. The read transport takes no fixture key or body,
+rejects redirects, and does not fall back to Execute or Stop on errors
+or on a browser timeout. Stop uses a separate POST transport and is an
+explicit operator action. A key-only reference still requires the user to
+choose Retry same fixture. Request-level regression tests inspect the
+method, path and body and verify no extra request on HTTP errors,
+interruption and timeout; this is not a device or browser interaction test.
