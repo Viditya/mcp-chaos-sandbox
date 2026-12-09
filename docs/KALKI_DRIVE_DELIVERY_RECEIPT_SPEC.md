@@ -45,3 +45,13 @@ is reused, never recreated. Once the receipt is committed, replay returns the
 recorded object without reading the provider or indexing again. The matrix
 tests sequential recovery only; concurrent contenders and process termination
 need separate coverage. No Google Drive calls are made.
+
+## Offline concurrent recovery and worker death
+
+In the synthetic test, two contenders both read the pending operation before
+provider lookup. Before a provider commit, neither starts a new write. After a
+provider commit, both return the existing object ID; only one index write
+changes SQLite. The same recovery works when the original worker process is
+killed before both contenders start. This tests controlled local interleavings,
+not guarantees for server-side live Drive, contention across separate databases,
+or eventual consistency.
