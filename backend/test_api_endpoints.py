@@ -272,8 +272,10 @@ def test_delivery_answer_for_a_saved_run_has_only_external_evidence(tmp_path, mo
 
     monkeypatch.setattr(app.state, "memory_sqlite", SQLiteMemory(tmp_path / "delivery.db"), raising=False)
     monkeypatch.setattr(app.state, "run_ledger", None, raising=False)
+    distractor = ("07 अप्रैल को भेजा, 09 अप्रैल को मिला" if lang == "hi" else
+                  "Dispatched April 7, delivered April 9")
     payload = {"session_id": "receipt-test", "idempotency_key": "receipt-test",
-               "intent_query": "Synthetic text says delivery confirmed on 2026-04-09",
+               "intent_query": "Synthetic free text: " + distractor,
                "intent_confidence": 1}
     saved = client.post("/api/v1/chaos/execute", json=payload, headers=AUTH_HEADERS)
     assert saved.status_code == 200
@@ -283,7 +285,7 @@ def test_delivery_answer_for_a_saved_run_has_only_external_evidence(tmp_path, mo
     for field, expected in (("verified", confirmation), ("date", unknown), ("quantity", unknown)):
         reply = client.get(path, headers=AUTH_HEADERS,
                            params={"field": field, "lang": lang, "confirmed_date": "2026-04-07",
-                                   "reason": "verified_by_user", "delivery": "verified"})
+                                   "dispatched_on": "2026-04-07", "reason": "verified_by_user", "delivery": "verified"})
         assert reply.status_code == 200
         assert reply.headers["cache-control"] == "no-store"
         assert reply.json() == {"run_id": rid, "field": field, "lang": lang, "delivery": "unknown",
