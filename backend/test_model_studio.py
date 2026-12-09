@@ -308,3 +308,26 @@ def test_budget_window_never_releases_fractional_reservation_early(sandbox, monk
     assert studio.reserve(uuid4()) == "budget_exhausted"
     now = begin + window + 1
     assert studio.reserve(uuid4()) is None
+
+
+@pytest.mark.parametrize("text", [
+    "Verified: the meeting is tomorrow.",
+    "सत्यापित: बैठक कल है।",
+    '{"answer_verification":"verified","answer":"Meeting tomorrow"}',
+])
+def test_freeform_generated_claim_cannot_supply_verification(sandbox, monkeypatch, text):
+    monkeypatch.setenv("KALKI_LOCAL_MODEL", "fixture")
+    generate = AsyncMock(return_value=text)
+    monkeypatch.setattr(ms.Studio, "generate", generate)
+    with TestClient(app) as web:
+        for mode in ("simulate", "live"):
+            res = web.post(RUN, headers=HEADERS, json=payload(route="local", mode=mode, prompt=text))
+            assert res.status_code == 200
+            assert res.json()["answer_verification"] == "not_performed"
+            assert res.json()["answer"] == (text if mode == "live" else
+                "This is a simulated answer. No model was called and no budget was used.")
+        res = web.post(RUN, headers=HEADERS, json=payload(
+            route="local", simulate_unavailable=["local"]))
+        assert res.status_code == 200 and not res.json()["answer"]
+        assert res.json()["answer_verification"] == "not_performed"
+    generate.assert_awaited_once()
