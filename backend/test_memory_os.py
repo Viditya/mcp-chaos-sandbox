@@ -290,3 +290,30 @@ def test_pinned_direct_write_fails_closed_without_distinct_approval_credential(c
         headers={**AUTH, **APPROVAL, "Idempotency-Key": "pin-same-token-001"},
     )
     assert response.status_code == 503
+
+
+def test_compact_search_preserves_scope_and_provenance_without_metadata(client, monkeypatch):
+    index = LocalKnowledgeIndex(client.app.state.memory_sqlite.database_path)
+    monkeypatch.setattr(memory_mcp, "knowledge", index)
+    index.index("core", "fixture://core", "shared lookup public example")
+    index.index(
+        "story", "fixture://story", "shared lookup story example",
+        {"namespace": "story", "drive_path": "fixture-folder-marker", "rights_status": "licensed"},
+    )
+    endpoint = "/api/v1/memory/documents/search"
+    scoped = {"query": "shared", "namespace": "story"}
+    full = client.post(endpoint, json=scoped, headers=AUTH)
+    assert full.status_code == 200
+    (detailed,) = full.json()
+    assert detailed["document_id"] == "story"
+    assert detailed["metadata"]["drive_path"] == "fixture-folder-marker"
+    expected = {key: value for key, value in detailed.items() if key != "metadata"}
+
+    compact = client.post(endpoint, json={**scoped, "include_metadata": False}, headers=AUTH)
+    assert compact.status_code == 200 and compact.json() == [expected]
+    assert memory_mcp.search_documents(**scoped, include_metadata=False) == [expected]
+    assert memory_mcp.search_documents(**scoped) == [detailed]
+    assert "fixture-folder-marker" not in compact.text
+    assert client.post(endpoint, json={**scoped, "include_metadata": False}).status_code == 403
+    empty = client.post(endpoint, json={**scoped, "namespace": "empty", "include_metadata": False}, headers=AUTH)
+    assert empty.status_code == 200 and empty.json() == []

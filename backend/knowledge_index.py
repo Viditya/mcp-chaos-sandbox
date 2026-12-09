@@ -129,7 +129,7 @@ class LocalKnowledgeIndex:
             result.append(row["document_id"])
         return result
 
-    def search(self, query: str, limit: int = 5, namespace: str = DEFAULT_NAMESPACE) -> list[dict[str, Any]]:
+    def search(self, query: str, limit: int = 5, namespace: str = DEFAULT_NAMESPACE, *, include_metadata: bool = True) -> list[dict[str, Any]]:
         if not query or len(query) > self.MAX_QUERY:
             raise ValueError(f"query must contain 1–{self.MAX_QUERY} characters.")
         if not 1 <= limit <= 20:
@@ -151,5 +151,8 @@ class LocalKnowledgeIndex:
             metadata.setdefault("namespace", self.DEFAULT_NAMESPACE)
             attrs = " ".join((f"document_id={quoteattr(row['document_id'])}", f"source_uri={quoteattr(row['source_uri'])}", f"content_hash={quoteattr(row['content_hash'])}", f"claim_class={quoteattr(metadata['claim_class'])}"))
             envelope = f"<retrieved_doc {attrs}>{escape(row['content'][:1200])}</retrieved_doc>"
-            results.append({"document_id": row["document_id"], "source_uri": row["source_uri"], "content_hash": row["content_hash"], "claim_class": metadata["claim_class"], "rights_status": metadata["rights_status"], "namespace": metadata["namespace"], "metadata": metadata, "rank_score": -float(row["rank"]), "evidence": envelope})
+            result = {"document_id": row["document_id"], "source_uri": row["source_uri"], "content_hash": row["content_hash"], "claim_class": metadata["claim_class"], "rights_status": metadata["rights_status"], "namespace": metadata["namespace"], "rank_score": -float(row["rank"]), "evidence": envelope}
+            if include_metadata:
+                result["metadata"] = metadata
+            results.append(result)
         return results
