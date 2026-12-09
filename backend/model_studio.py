@@ -91,6 +91,7 @@ class State(TypedDict, total=False):
     selected: Tier | None
     model: str | None
     new_reservation: int
+    generation_attempts: int
     prompt_version: str
 
 
@@ -158,7 +159,7 @@ class Studio:
     def plan(self, state: State) -> dict:
         run = state["run"]
         return {"order": list(ORDER) if run.route == "auto" else [run.route], "attempts": [], "selected": None,
-                "answer": "", "model": None, "new_reservation": 0,
+                "answer": "", "model": None, "new_reservation": 0, "generation_attempts": 0,
                 "prompt_version": self.prompt_version(run.pilot_session_id)}
 
     @staticmethod
@@ -211,6 +212,7 @@ class Studio:
         run = state["run"]
         started = time.monotonic()
         model, answer, reserved = None, "", 0
+        generation_attempts = state["generation_attempts"]
         if tier != "local" and not run.allow_remote:
             status = "remote_not_allowed"
         elif tier == "paid" and not run.allow_paid:
@@ -235,6 +237,7 @@ class Studio:
                 reserved = self.budget[0]
             try:
                 system = CANARY_SYSTEM if state["prompt_version"] == CANARY_VERSION else SYSTEM
+                generation_attempts += 1
                 answer = await asyncio.wait_for(self.generate(provider, run.prompt, system), timeout=12)
                 status = "answered"
             except TruncatedResponse:
@@ -243,7 +246,8 @@ class Studio:
                 # Never relay upstream error bodies, credentials, prompts or responses.
                 pass
         result = {"attempts": state["attempts"] + [{"tier": tier, "status": status, "ms": int((time.monotonic() - started) * 1000)}],
-                  "new_reservation": state["new_reservation"] + reserved}
+                  "new_reservation": state["new_reservation"] + reserved,
+                  "generation_attempts": generation_attempts}
         if answer:
             result.update(answer=answer, selected=tier, model=model)
         return result
@@ -297,4 +301,6 @@ async def execute(run: Run, request: Request, response: Response) -> dict:
     return {"run_id": str(run.run_id), "mode": run.mode, "selected": result["selected"],
             "model": result["model"], "prompt_version": result["prompt_version"], "answer": result["answer"], "attempts": result["attempts"],
             "answer_verification": "not_performed",
+            "routing_metrics": {"tiers_checked": len(result["attempts"]),
+                                "generation_attempts": result["generation_attempts"]},
             "reserved_usd_micros": result["new_reservation"]}

@@ -5,7 +5,7 @@ const tiers = ['local', 'free', 'paid'] as const;
 type Tier = typeof tiers[number];
 type Route = Tier | 'auto';
 type Status = { providers: Record<Tier, string | null>; reserved_5h: number; reserved_7d: number; limit_5h: number; limit_7d: number; observability: string; prompt_canary_percent?: number };
-type Result = { mode: string; selected: Tier | null; model: string | null; prompt_version?: string; answer: string; attempts: {tier: Tier; status: string; ms: number}[]; reserved_usd_micros: number };
+type Result = { mode: string; selected: Tier | null; model: string | null; prompt_version?: string; answer: string; attempts: {tier: Tier; status: string; ms: number}[]; routing_metrics?: { tiers_checked: number; generation_attempts: number }; reserved_usd_micros: number };
 
 const labels = { local: 'Local SLM', free: 'Free hosted', paid: 'Paid hosted' };
 const errorLabels: Record<string, string> = {
@@ -129,6 +129,7 @@ export function ModelStudio() {
         <p className="ks-note">Answer not independently verified.</p>
         <p className="ks-answer">{result.answer}</p>
       </>}
+      {result.routing_metrics && <p className="ks-note">Tiers checked: {result.routing_metrics.tiers_checked} · Model attempts started: {result.routing_metrics.generation_attempts}</p>}
       <p className="ks-note">New reservation for this request: {money(result.reserved_usd_micros)}</p>
     </section>}
   </main>;

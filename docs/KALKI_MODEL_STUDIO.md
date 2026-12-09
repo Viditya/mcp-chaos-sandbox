@@ -95,3 +95,11 @@ successful request, including simulation and responses declaring themselves
 verified. A model reply is text, not a receipt, a tool result, or a correctness
 check. The UI labels answer text accordingly. Provider output is never parsed
 for this field. No receipt endpoint, routing, budget, or rollout changes.
+
+### Route checks versus generation attempts
+
+`routing_metrics` reports tiers checked and generation attempts started as
+separate counts. A simulated selection or skipped route starts zero
+generations. An attempted local generation that times out still counts as
+one attempt; an attempt is not a successful reply or proof of network delivery.
+Reservations remain a separate admission-control measure, not a provider bill.
