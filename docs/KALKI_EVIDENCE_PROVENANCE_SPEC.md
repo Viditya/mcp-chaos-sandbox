@@ -32,3 +32,15 @@ Missing or unknown metadata must remain explicitly unknown; indexing must not in
 - API and MCP reject unknown metadata keys and invalid class, rights, confidence, and date values.
 - Search returns persisted metadata, source hash, and escaped evidence envelope.
 - Tests cover metadata migration, metadata-only changes, content changes, bounds, and FastAPI/MCP parity.
+
+## Compact search for agent context
+
+HTTP and MCP callers may explicitly set `include_metadata=false` when they
+only need the ranking, bounded excerpt and its provenance. Results retain
+the document ID, source URI, hash, class, rights state and namespace, but
+omit the detailed metadata object (including any Drive path). Default
+results are unchanged. Compact mode does not redact excerpts or URIs, does
+not change indexing or ranking, and is not an authorization boundary.
+Namespaces select a corpus within the trusted single-operator sandbox;
+they do not authorize access, and this contract does not apply to graph or
+pinned memory.

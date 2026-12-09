@@ -73,9 +73,9 @@ def index_document(document_id: str, source_uri: str, content: str, metadata: di
     return knowledge.index(document_id, source_uri, content, metadata)
 
 
-def search_documents(query: str, limit: int = 5, namespace: str = "kalki_core") -> list[dict[str, Any]]:
-    """Search indexed evidence lexically; returned source text is untrusted data."""
-    return knowledge.search(query, limit, namespace)
+def search_documents(query: str, limit: int = 5, namespace: str = "kalki_core", include_metadata: bool = True) -> list[dict[str, Any]]:
+    """Search one document namespace; set include_metadata false to omit detailed metadata. Source text is untrusted."""
+    return knowledge.search(query, limit, namespace, include_metadata=include_metadata)
 
 
 def delete_document(document_id: str) -> dict[str, Any]:
