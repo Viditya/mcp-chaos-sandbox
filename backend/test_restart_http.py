@@ -194,3 +194,63 @@ def test_overlapping_posts_across_processes_execute_once(tmp_path):
         assert [e["kind"] for e in saved["events"]] == ["claimed", "gate_evaluated", "worker_started", "worker_returned", "result_saved"]
         assert trace.read_text().splitlines() == [rid]
         assert not (tmp_path / "peer.commit-attempts").exists()
+
+
+def test_operator_stop_beats_inflight_commit_across_processes(tmp_path):
+    token = uuid4().hex + uuid4().hex
+    env = {"PATH": os.defpath, "SANDBOX_BEARER_TOKEN": token,
+           "KALKI_MEMORY_DB": str(tmp_path / "stop-fixture.db"),
+           "KALKI_PAID_ENABLED": "0", "KALKI_OBSERVABILITY": "off",
+           "KALKI_FIXTURE_SYNC_DIR": str(tmp_path)}
+    path = "/api/v1/chaos/execute"
+    payload = {"session_id": "stop-fixture", "idempotency_key": "parallel-fixture",
+               "intent_query": "One synthetic operation", "intent_confidence": 1,
+               "target_sandbox": "chaos-harness"}
+
+    def call(origin, path, body=None, auth=True):
+        headers = {"Content-Type": "application/json"}
+        if auth:
+            headers["Authorization"] = f"Bearer {token}"
+        req = Request(origin + path, data=json.dumps(body).encode() if body is not None else None, headers=headers)
+        try:
+            response = build_opener(ProxyHandler({})).open(req, timeout=12)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            return response.code, response.headers.get("X-KALKI-Run-ID"), json.load(response)
+
+    with server(tmp_path, env, "hold") as (_, worker), server(tmp_path, env, "peer") as (_, operator):
+        with ThreadPoolExecutor(1) as pool:
+            work = pool.submit(call, worker, path, payload)
+            trace = tmp_path / "hold.commit-attempts"
+            try:
+                deadline = time.monotonic() + 4
+                while not trace.exists() or not trace.read_text().strip():
+                    assert not work.done() and time.monotonic() < deadline
+                    time.sleep(.02)
+                rid = trace.read_text().strip()
+                resource = f"/api/v1/runs/{rid}"
+                assert call(operator, resource)[2]["execution"] == "lease_open"
+                assert call(operator, resource + "/stop", {}, auth=False)[0] in (401, 403)
+                reply = call(operator, resource + "/stop", {})
+                expected = reply[2]
+                assert reply[0] == 200 and expected["execution"] == "stop_recorded"
+                assert expected["delivery"] == "unknown"
+                assert [e["kind"] for e in expected["events"]] == [
+                    "claimed", "gate_evaluated", "worker_started", "worker_returned", "stop_recorded"]
+                assert call(operator, resource + "/stop", {}) == reply
+            finally:
+                (tmp_path / "release").touch()
+            assert work.result(timeout=7)[:2] == (409, rid)
+        assert call(operator, path, payload)[:2] == (409, rid)
+        assert not (tmp_path / "peer.commit-attempts").exists()
+        finished = call(operator, path, {**payload, "idempotency_key": "save-wins"})
+        assert finished[0] == 200
+        saved = call(operator, f"/api/v1/runs/{finished[1]}/stop", {})[2]
+        assert saved["execution"] == "result_saved"
+        assert [e["kind"] for e in saved["events"]][-1] == "result_saved"
+
+    with server(tmp_path, env, "restart") as (_, origin):
+        assert call(origin, resource)[2] == expected
+        assert call(origin, path, payload)[:2] == (409, rid)
+        assert call(origin, "/api/v1/runs/00000000-0000-0000-0000-000000000000/stop", {})[0] == 404

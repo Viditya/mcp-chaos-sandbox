@@ -239,3 +239,26 @@ Run the browser check after building the frontend:
 `PYTHON_BIN=.venv/bin/python node scripts/check_small_screen_reconnect.mjs`.
 It needs Playwright and Chromium installed separately and starts its own
 temporary loopback server; it cannot target a deployed instance.
+
+## Operator lookup across browsers and synthetic Stop
+
+Baseline `490869a`. From a separate browser on the same sandbox, re-enter its
+existing bearer token and paste a known run UUID. Open by GET only. No run
+listing, cross-tenant access, token transfer, or automatic replay. Opening a
+run does not overwrite the local fixture's request key.
+
+Stop is a separate authenticated POST for an existing synthetic run whose
+lease is open. SQLite serializes it against completion. If Stop wins, record
+one `stop_recorded` event, zero the lease, and refuse future milestones,
+deadlines, saves and retries. If completion or a deadline won, return the
+existing status without overwriting it. Repeat Stop is idempotent. A lost
+response means unknown until GET is checked; no automatic POST retry. The
+event fences saves; it does not prove a worker process was killed or undo
+external effects. This applies only to synthetic execution and requires an
+already known run UUID. No changes to production, model providers or delivery.
+
+Verification: two actual HTTP processes sharing disposable SQLite race
+Stop against a blocked commit; replay/restart must not resave. A clean
+mobile-width browser context opens the known run with token and GET only.
+Rollback is compatible with the existing tables: previous code will see
+the stopped run as needing reconciliation (lease zero), not as stopped.
