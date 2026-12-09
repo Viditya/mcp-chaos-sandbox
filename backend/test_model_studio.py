@@ -362,3 +362,39 @@ def test_route_checks_do_not_count_as_model_attempts(sandbox, monkeypatch, mode,
     assert generation.await_count == started
     if started:
         assert generation.await_args.args[0].tier == "local"
+
+
+@pytest.mark.parametrize("sink", ["langsmith", "langfuse"])
+def test_trace_uses_same_nested_allowlist_for_both_sinks(sandbox, sink):
+    from datetime import datetime, timezone
+    from unittest.mock import MagicMock
+
+    studio = ms.Studio(os.environ["KALKI_MEMORY_DB"])
+    studio.trace_client = MagicMock()
+    studio.telemetry = sink
+    run = ms.Run(**payload(mode="live"))
+    studio.trace(run, {
+        "selected": "private-selected-marker",
+        "answer": "private-answer-marker",
+        "attempts": [
+            {"tier": "local", "status": "provider_unavailable", "ms": 18,
+             "provider": {"error": "private-error-marker"}},
+            {"tier": "local", "status": "answered", "ms": 19},
+            {"tier": "free", "status": "private-status-marker", "ms": "private-timing-marker"},
+            {"tier": "private-tier-marker", "status": "answered", "ms": 12},
+        ],
+        "new_reservation": "private-budget-marker",
+    }, datetime.now(timezone.utc))
+    if sink == "langsmith":
+        call = studio.trace_client.create_run.call_args.kwargs
+        assert call["inputs"] == {}
+        summary = call["outputs"]
+    else:
+        summary = studio.trace_client.start_as_current_observation.call_args.kwargs["metadata"]
+    assert summary == {
+        "selected": "none",
+        "attempts": [
+            {"tier": "local", "status": "provider_unavailable", "ms": 18},
+            {"tier": "free", "status": "unknown"},
+        ],
+    }

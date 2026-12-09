@@ -103,3 +103,14 @@ separate counts. A simulated selection or skipped route starts zero
 generations. An attempted local generation that times out still counts as
 one attempt; an attempt is not a successful reply or proof of network delivery.
 Reservations remain a separate admission-control measure, not a provider bill.
+
+### Trace export boundary
+
+The optional LangSmith and Langfuse sinks receive the same explicitly
+constructed summary: selected tier, at most one attempt per supported
+tier, and the new reservation amount. Each attempt contains only the
+tier, a known status (otherwise `unknown`), and numeric duration. Invalid
+numeric values are omitted. Unknown attempt keys, provider error text,
+prompt, answer, model identifier and request/session IDs are not exported
+by this summary. This does not govern provider request bodies or deploy-time
+logging. Test with fake sink objects, without hosted credentials or traffic.

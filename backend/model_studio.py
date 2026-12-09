@@ -255,9 +255,8 @@ class Studio:
     def trace(self, run: Run, result: dict, started: datetime) -> None:
         if self.trace_client is None or run.mode != "live":
             return
-        metadata = {"selected": result["selected"] or "none", "attempts": result["attempts"],
-                    "reservation_usd_micros": result["new_reservation"]}
         try:
+            metadata = trace_summary(result)
             if self.telemetry == "langsmith":
                 self.trace_client.create_run("kalki-model-studio", inputs={}, outputs=metadata,
                                              run_type="chain", start_time=started, end_time=datetime.now(timezone.utc))
@@ -266,6 +265,36 @@ class Studio:
                     pass
         except Exception:
             logging.getLogger(__name__).warning("Model Studio metadata trace failed")
+
+
+TRACE_STATUSES = frozenset({
+    "remote_not_allowed", "paid_not_allowed", "local_endpoint_rejected",
+    "not_configured", "provider_unavailable", "duplicate_paid_run",
+    "budget_exhausted", "answered", "response_truncated",
+})
+
+
+def trace_summary(result: dict) -> dict:
+    """Export only known routing metadata, not the mutable internal result."""
+    selected = result.get("selected")
+    summary: dict = {"selected": selected if type(selected) is str and selected in ORDER else "none",
+                     "attempts": []}
+    seen = set()
+    for attempt in result.get("attempts", []):
+        tier = attempt.get("tier")
+        if type(tier) is not str or tier not in ORDER or tier in seen:
+            continue
+        seen.add(tier)
+        status = attempt.get("status")
+        row: dict = {"tier": tier, "status": status if type(status) is str and status in TRACE_STATUSES else "unknown"}
+        ms = attempt.get("ms")
+        if type(ms) is int and 0 <= ms < 2**31:
+            row["ms"] = ms
+        summary["attempts"].append(row)
+    reservation = result.get("new_reservation")
+    if type(reservation) is int and 0 <= reservation <= 10**9:
+        summary["reservation_usd_micros"] = reservation
+    return summary
 
 
 @router.get("/status")
