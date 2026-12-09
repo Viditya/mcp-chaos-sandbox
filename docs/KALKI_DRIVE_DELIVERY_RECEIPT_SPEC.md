@@ -55,3 +55,13 @@ changes SQLite. The same recovery works when the original worker process is
 killed before both contenders start. This tests controlled local interleavings,
 not guarantees for server-side live Drive, contention across separate databases,
 or eventual consistency.
+
+## Offline inconclusive lookup
+
+A pending operation's reconciliation stops without creating or indexing when
+lookup is unavailable, has zero matches, has multiple matches (even repeats of
+one ID), returns a malformed object, or disagrees with the intended payload
+digest. These cases have distinct machine-readable reasons. A later healthy
+lookup may recover the same object and index it once; the reason is not a
+permanent failure or a live delivery acknowledgement. Do not pick a winner
+from contradictory evidence or treat malformed responses as a missing file.
