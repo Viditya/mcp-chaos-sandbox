@@ -331,3 +331,34 @@ def test_freeform_generated_claim_cannot_supply_verification(sandbox, monkeypatc
         assert res.status_code == 200 and not res.json()["answer"]
         assert res.json()["answer_verification"] == "not_performed"
     generate.assert_awaited_once()
+
+
+@pytest.mark.parametrize("mode, outcome, checked, started", [
+    ("simulate", "local_failed", 3, 0),
+    ("live", "local_failed", 3, 1),
+    ("live", "local_answered", 1, 1),
+    ("live", "local_not_configured", 3, 0),
+])
+def test_route_checks_do_not_count_as_model_attempts(sandbox, monkeypatch, mode, outcome, checked, started):
+    if outcome != "local_not_configured":
+        monkeypatch.setenv("KALKI_LOCAL_MODEL", "fixture-local")
+    generation = (AsyncMock(return_value="fixture answer") if outcome == "local_answered" else
+                  AsyncMock(side_effect=TimeoutError("fixture timeout")))
+    monkeypatch.setattr(ms.Studio, "generate", generation)
+    values = {"mode": mode, "route": "auto"}
+    if mode == "simulate":
+        values.update(allow_remote=True, allow_paid=True, simulate_unavailable=["local", "free"])
+
+    with TestClient(app) as web:
+        res = web.post(RUN, headers=HEADERS, json=payload(**values))
+        assert res.status_code == 200
+        result = res.json()
+        assert result["routing_metrics"] == {"tiers_checked": checked, "generation_attempts": started}
+        assert len(result["attempts"]) == checked
+        assert all(type(attempt["ms"]) is int and attempt["ms"] >= 0 for attempt in result["attempts"])
+        assert result["reserved_usd_micros"] == web.get(STATUS, headers=HEADERS).json()["reserved_5h"] == 0
+        if mode == "simulate":
+            assert result["selected"] == "paid"  # fixture selection, never billed
+    assert generation.await_count == started
+    if started:
+        assert generation.await_args.args[0].tier == "local"
