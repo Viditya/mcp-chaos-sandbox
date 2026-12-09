@@ -271,3 +271,12 @@ connections. The first committed terminal event wins: Stop remains
 with its original deadline event. Reopening and retrying must preserve that
 event, reject a late worker result, and leave delivery unknown. This tests
 the local ledger, not process cancellation or external delivery.
+
+### Lost Stop response recovery
+
+A loopback acceptance test kills the Stop server after the SQLite fence
+commits but before it sends HTTP headers. A fresh server reads that same
+run with an authenticated GET before any retry. The read confirms one
+Stop event, no saved result, and unknown delivery. Neither reissuing Stop
+nor retrying the original execution adds work. The dropped response alone
+does not confirm Stop. This is a synthetic HTTP test, not a device test.
