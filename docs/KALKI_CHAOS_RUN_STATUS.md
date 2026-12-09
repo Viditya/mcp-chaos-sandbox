@@ -366,3 +366,12 @@ A confirmed receipt can verify delivery without recording a date. Tests
 cover each case in Hindi and English. The synthetic HTTP route still
 provides no external evidence: text and query metadata are not receipts,
 and its public response shape is unchanged.
+
+### Batch 30: execution window is not worker health
+
+The last checked synthetic run status distinguishes an open lease, a
+recorded execution deadline, and lease expiry without a deadline event.
+The dashboard does not infer worker liveness, a stall, or process exit
+from any of them. Worker milestones remain separate. Contradictory
+terminal or duplicate deadline events in a reconciliation snapshot
+fall back to an unconfirmed status. No polling or replay is added.

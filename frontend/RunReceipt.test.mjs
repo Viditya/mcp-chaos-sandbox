@@ -302,3 +302,26 @@ test("delivery-date read binds unknown to the exact run and explicit absence of 
   await assert.rejects(readSyntheticDeliveryDate(ref, fetcher(receipt, 403)), /Delivery answer unavailable/);
   assert.equal(calls.length, 8); // one GET per attempt, no fallback
 });
+
+test("run status distinguishes the execution window from worker health", async () => {
+  const { getRunStatusLabel } = await vite.ssrLoadModule("/ChaosRunPanel.tsx");
+  const deadline = { seq: 10, kind: "execution_deadline_reached", at: started.at + 2 };
+  const events = [claim, gate, started];
+  const state = (execution, events) => getRunStatusLabel({ execution, events });
+  assert.match(state("lease_open", events), /Lease open at last check/);
+  assert.match(state("lease_open", events), /does not confirm a live worker/);
+  assert.match(state("needs_reconciliation", events), /Lease expired at last check/);
+  assert.match(state("needs_reconciliation", [...events, returned]), /Lease expired at last check/);
+  assert.match(state("needs_reconciliation", [claim, gate]), /Lease expired at last check/);
+  assert.match(state("needs_reconciliation", [...events, deadline]), /Server recorded the execution deadline/);
+  for (const inconsistent of [
+    [...events, deadline, { ...deadline, seq: 11 }],
+    [...events, { ...deadline, at: Infinity }],
+    [...events, savedAfterRun],
+    [...events, { ...deadline, kind: "stop_recorded" }],
+  ]) {
+    assert.match(state("needs_reconciliation", inconsistent), /Execution status unconfirmed/);
+  }
+  assert.match(state("lease_open", [...events, deadline]), /Execution status unconfirmed/);
+  assert.match(state("needs_reconciliation", [...events, deadline]), /not proof the worker stopped/);
+});
