@@ -282,11 +282,12 @@ def test_delivery_answer_for_a_saved_run_has_only_external_evidence(tmp_path, mo
     assert client.get(path).status_code in (401, 403)
     for field, expected in (("verified", confirmation), ("date", unknown), ("quantity", unknown)):
         reply = client.get(path, headers=AUTH_HEADERS,
-                           params={"field": field, "lang": lang, "confirmed_date": "2026-04-07"})
+                           params={"field": field, "lang": lang, "confirmed_date": "2026-04-07",
+                                   "reason": "verified_by_user", "delivery": "verified"})
         assert reply.status_code == 200
         assert reply.headers["cache-control"] == "no-store"
         assert reply.json() == {"run_id": rid, "field": field, "lang": lang, "delivery": "unknown",
-                                "answer": expected}
+                                "reason": "synthetic_no_external_receipt", "answer": expected}
     missing = client.get("/api/v1/runs/00000000-0000-0000-0000-000000000000/delivery-answer",
                          headers=AUTH_HEADERS)
     assert missing.status_code == 404 and missing.headers["cache-control"] == "no-store"

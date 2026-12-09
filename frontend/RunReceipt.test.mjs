@@ -279,3 +279,26 @@ test("run panel renders a persistent focusable live status", async () => {
   assert.match(html, /You can still open an existing run by ID/);
   assert.match(html, /Open existing run/);
 });
+
+test("delivery-date read binds unknown to the exact run and explicit absence of external evidence", async () => {
+  const { readSyntheticDeliveryDate } = await vite.ssrLoadModule("/runTransport.ts");
+  const ref = { apiBasePath: "/sandbox", runId: "a11e4ccd-cc12-4bfa-8032-2433f6c91042", token: " fixture " };
+  const receipt = { run_id: ref.runId, field: "date", lang: "hi", delivery: "unknown",
+    reason: "synthetic_no_external_receipt", answer: "अज्ञात" };
+  const calls = [];
+  const fetcher = (value, status = 200) => async (url, init) => {
+    calls.push({ url, method: init.method, cache: init.cache, redirect: init.redirect, body: init.body,
+      headers: init.headers });
+    return Response.json(value, { status });
+  };
+  await readSyntheticDeliveryDate(ref, fetcher(receipt));
+  assert.deepEqual(calls, [{ url: "/sandbox/api/v1/runs/" + ref.runId + "/delivery-answer?lang=hi&field=date",
+    method: "GET", cache: "no-store", redirect: "error", body: undefined,
+    headers: { Authorization: "Bearer fixture" } }]);
+  for (const wrong of [{ reason: undefined }, { run_id: "different-run" }, { field: "verified" },
+    { lang: "en" }, { delivery: "verified" }, { answer: "2026-04-09" }]) {
+    await assert.rejects(readSyntheticDeliveryDate(ref, fetcher({ ...receipt, ...wrong })), /Unexpected delivery evidence/);
+  }
+  await assert.rejects(readSyntheticDeliveryDate(ref, fetcher(receipt, 403)), /Delivery answer unavailable/);
+  assert.equal(calls.length, 8); // one GET per attempt, no fallback
+});

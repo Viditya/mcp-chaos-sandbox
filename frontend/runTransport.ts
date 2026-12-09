@@ -95,3 +95,21 @@ export function createRunNetwork(readOffline: () => boolean, getTarget: () => Ev
   }
   return { getSnapshot, subscribe, isCurrent };
 }
+
+// This route reports the limits of a synthetic run, never an external receipt.
+export function readSyntheticDeliveryDate(
+  target: RunTarget, fetcher: RunFetch = fetch, timeoutMs = 10_000,
+): Promise<void> {
+  const url = runResource(target) + "/delivery-answer?lang=hi&field=date";
+  return trackedRequest(url, {
+    method: "GET", cache: "no-store", redirect: "error",
+    headers: { Authorization: "Bearer " + target.token.trim() },
+  }, async response => {
+    if (!response.ok) throw new Error("Delivery answer unavailable.");
+    const value = await response.json();
+    if (!value || value.run_id !== target.runId.toLowerCase() || value.field !== "date"
+      || value.lang !== "hi" || value.delivery !== "unknown" || value.answer !== "अज्ञात"
+      || value.reason !== "synthetic_no_external_receipt")
+      throw new Error("Unexpected delivery evidence.");
+  }, fetcher, timeoutMs);
+}

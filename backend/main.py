@@ -227,6 +227,7 @@ def get_delivery_answer(
     get_run(run_id, response, _token)
     # Synthetic results cannot confirm external delivery, even when saved.
     return {"run_id": str(run_id), "field": field, "lang": lang, "delivery": "unknown",
+            "reason": "synthetic_no_external_receipt",
             "answer": render_delivery_answer(field, lang, evidence=None)}
 
 
