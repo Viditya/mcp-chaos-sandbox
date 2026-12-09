@@ -328,3 +328,13 @@ not-found response as an unknown UUID. Missing or wrong credentials see the
 same refusal for existing and unknown runs; neither process lists runs.
 This verifies the tested configuration only: a shared operator token and
 ledger do not provide per-user authorization or production tenant isolation.
+
+### Batch 15: reconnect does not resume a run automatically
+
+The run panel retains saved references across network changes. A browser
+offline event makes the displayed observation stale and hides its receipt
+and Stop button until a fresh, explicit status read. A reply spanning the
+disconnect does not establish current evidence. If an already-submitted
+fixture returns a run ID, retain it but do not automatically read or retry
+after the disconnect. Browser connectivity is just a hint; tests simulate
+events and transport and do not certify Android behavior.

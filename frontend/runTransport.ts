@@ -63,3 +63,35 @@ export async function stopTrackedSyntheticRun<T>(
     headers: { Authorization: "Bearer " + target.token.trim(), "Content-Type": "application/json" },
   }, consume, fetcher, timeoutMs);
 }
+
+
+export const initialRunNetwork = { offline: false, generation: 0 };
+export function createRunNetwork(readOffline: () => boolean, getTarget: () => EventTarget) {
+  let snapshot = initialRunNetwork;
+  function update(offline: boolean) {
+    if (offline !== snapshot.offline) {
+      snapshot = { offline, generation: snapshot.generation + Number(offline) };
+    }
+  }
+  function getSnapshot() {
+    update(readOffline());
+    return snapshot;
+  }
+  function subscribe(notify: () => void) {
+    const target = getTarget();
+    // An offline→online pair can arrive before React renders either event.
+    const lost = () => { update(true); notify(); };
+    const restored = () => { update(false); notify(); };
+    target.addEventListener("offline", lost);
+    target.addEventListener("online", restored);
+    return () => {
+      target.removeEventListener("offline", lost);
+      target.removeEventListener("online", restored);
+    };
+  }
+  function isCurrent(generation: number) {
+    const current = getSnapshot();
+    return !current.offline && current.generation === generation;
+  }
+  return { getSnapshot, subscribe, isCurrent };
+}

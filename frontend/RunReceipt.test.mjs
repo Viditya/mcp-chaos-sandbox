@@ -194,3 +194,57 @@ test("failed, offline, or timed-out reads never fall back to POST or retry", asy
   }, 10), { reason: "timeout" });
   assert.deepEqual(calls, ["GET", "GET", "GET"]);
 });
+
+test("offline then online invalidates the previous observation even before a render", async () => {
+  const { createRunNetwork } = await vite.ssrLoadModule("/runTransport.ts");
+  const target = new EventTarget();
+  let offline = false, notifications = 0;
+  const network = createRunNetwork(() => offline, () => target);
+  const first = network.getSnapshot();
+  const dispose = network.subscribe(() => notifications++);
+  offline = true;
+  target.dispatchEvent(new Event("offline"));
+  offline = false;
+  target.dispatchEvent(new Event("online"));
+  assert.equal(notifications, 2);
+  assert.equal(network.getSnapshot().offline, false);
+  assert.equal(network.isCurrent(first.generation), false);
+  const restored = network.getSnapshot();
+  assert.equal(network.isCurrent(restored.generation), true);
+  assert.equal(network.getSnapshot(), restored);
+  dispose();
+  target.dispatchEvent(new Event("offline"));
+  assert.equal(notifications, 2);
+});
+
+test("a reply spanning a connection loss needs a fresh explicit read", async () => {
+  const { createRunNetwork, readTrackedRun } = await vite.ssrLoadModule("/runTransport.ts");
+  let offline = false;
+  const target = new EventTarget();
+  const network = createRunNetwork(() => offline, () => target);
+  const dispose = network.subscribe(() => {});
+  const generation = network.getSnapshot().generation;
+  let release;
+  const calls = [];
+  const fetcher = (_url, req) => {
+    calls.push(req.method);
+    return calls.length === 1 ? new Promise(resolve => { release = resolve; }) : Promise.resolve(new Response("{}"));
+  };
+  const ref = { apiBasePath: "", runId: "a11e4ccd-cc12-4bfa-8032-2433f6c91042", token: "fixture" };
+  const consume = response => response.json();
+  const pending = readTrackedRun(ref, consume, fetcher);
+  offline = true;
+  target.dispatchEvent(new Event("offline"));
+  assert.equal(network.isCurrent(generation), false);
+  offline = false;
+  target.dispatchEvent(new Event("online"));
+  release(new Response("{}"));
+  await pending;
+  assert.equal(network.isCurrent(generation), false);
+  assert.deepEqual(calls, ["GET"]);
+  const current = network.getSnapshot().generation;
+  await readTrackedRun(ref, consume, fetcher);
+  assert.equal(network.isCurrent(current), true);
+  assert.deepEqual(calls, ["GET", "GET"]);
+  dispose();
+});
