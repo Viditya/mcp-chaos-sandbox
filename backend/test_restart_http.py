@@ -54,6 +54,16 @@ if sys.argv[1] == "drop-stop-ack":
         if self.status(run_id)["execution"] == "stop_recorded":
             os._exit(72)  # durable Stop, no HTTP response
     run_ledger.RunLedger.stop = stop
+if sys.argv[1] == "drop-result-ack":
+    real_complete = run_ledger.RunLedger.complete
+    sync = Path(os.environ["KALKI_FIXTURE_SYNC_DIR"])
+    def complete(self, key, run_id, result):
+        saved = real_complete(self, key, run_id, result)
+        if key == "drop-result-ack" and saved:
+            (sync / "saved-run-id").write_text(run_id)
+            os._exit(73)  # durable result, no HTTP response
+        return saved
+    run_ledger.RunLedger.complete = complete
 uvicorn.run("backend.main:app", host="127.0.0.1", port=0, log_level="info", access_log=False)
 """
 
@@ -322,3 +332,54 @@ def test_lost_stop_reply_recovers_by_reading_same_run_after_restart(tmp_path):
         assert not (tmp_path / "peer.commit-attempts").exists()
         assert call(reopened, path)[2] == receipt
         assert trace.read_text().splitlines() == [rid]
+
+
+def test_late_stop_preserves_saved_result_when_execute_reply_was_lost(tmp_path):
+    token = uuid4().hex + uuid4().hex
+    env = {"PATH": os.defpath, "SANDBOX_BEARER_TOKEN": token,
+           "KALKI_MEMORY_DB": str(tmp_path / "late-stop.db"),
+           "KALKI_PAID_ENABLED": "0", "KALKI_OBSERVABILITY": "off",
+           "KALKI_FIXTURE_SYNC_DIR": str(tmp_path)}
+    execute = "/api/v1/chaos/execute"
+    payload = {"session_id": "late-stop", "idempotency_key": "drop-result-ack",
+               "intent_query": "One synthetic operation", "intent_confidence": 1,
+               "target_sandbox": "chaos-harness"}
+
+    def call(origin, path, body=None):
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        req = Request(origin + path, data=json.dumps(body).encode() if body is not None else None,
+                      headers=headers)
+        try:
+            response = build_opener(ProxyHandler({})).open(req, timeout=12)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            return response.code, response.headers.get("X-KALKI-Run-ID"), json.load(response)
+
+    with server(tmp_path, env, "drop-result-ack") as (worker, origin):
+        with pytest.raises((http.client.RemoteDisconnected, ConnectionResetError)):
+            call(origin, execute, payload)
+        assert worker.wait(timeout=5) == 73
+
+    rid = (tmp_path / "saved-run-id").read_text()
+    path = f"/api/v1/runs/{rid}"
+    with server(tmp_path, env, "recover-saved") as (_, recovered):
+        saved = call(recovered, path)
+        assert saved[0] == 200 and saved[2]["run_id"] == rid
+        assert saved[2]["execution"] == "result_saved" and saved[2]["delivery"] == "unknown"
+        assert [e["kind"] for e in saved[2]["events"]] == [
+            "claimed", "gate_evaluated", "worker_started", "worker_returned", "result_saved"]
+        replay = call(recovered, execute, payload)
+        assert replay[:2] == (200, rid)
+        with server(tmp_path, env, "late-operator") as (_, operator):
+            with ThreadPoolExecutor(3) as pool:
+                one = pool.submit(call, operator, path + "/stop", {})
+                two = pool.submit(call, recovered, path + "/stop", {})
+                result = pool.submit(call, recovered, execute, payload)
+                assert [one.result(timeout=8)[2], two.result(timeout=8)[2]] == [saved[2], saved[2]]
+                assert one.result()[0] == two.result()[0] == 200
+                assert result.result(timeout=8) == replay
+            assert call(operator, path) == saved
+            changed = {**payload, "intent_query": "Changed payload"}
+            assert call(operator, execute, changed)[:2] == (409, None)
+            assert call(operator, path) == saved
