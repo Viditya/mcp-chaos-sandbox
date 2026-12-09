@@ -22,6 +22,24 @@ type Run = {
 };
 const runExecutions = new Set(["lease_open", "result_saved", "needs_reconciliation", "stop_recorded"]);
 
+export function parseTrackedRun(input: unknown, expectedId: string): Run {
+  const run = input as Partial<Run> | null;
+  if (!run || run.run_id !== expectedId || run.mode !== "synthetic" || !run.execution
+    || !runExecutions.has(run.execution) || run.delivery !== "unknown"
+    || !Array.isArray(run.events) || !run.events.every(isRunEvent)) {
+    throw new Error("Unexpected run status response.");
+  }
+  const tracked = run as Run;
+  const kinds = tracked.events.map(event => event.kind);
+  const deadlines = kinds.filter(kind => kind === "execution_deadline_reached").length;
+  const consistent = tracked.execution === "stop_recorded" ? !!getStopReceipt(tracked)
+    : tracked.execution === "result_saved" ? !!getSavedReceipt(tracked)
+    : !kinds.includes("stop_recorded") && !kinds.includes("result_saved")
+      && deadlines <= (tracked.execution === "lease_open" ? 0 : 1);
+  if (!consistent) throw new Error("Run evidence is inconsistent. Check this run again.");
+  return tracked;
+}
+
 export function getRunStatusLabel(run: Pick<Run, "execution" | "events">): string {
   if (run.execution === "result_saved") return getSavedReceipt(run)
     ? "Result saved by server." : "Result save evidence is incomplete. Check this run again.";
@@ -86,18 +104,15 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     requireSameConnection(requestGeneration);
     const canonicalId = runId.toLowerCase();
     const target = { apiBasePath, runId: canonicalId, token };
-    const result: Run = await (stop ? stopTrackedSyntheticRun : readTrackedRun)(target, async reply => {
+    const result = await (stop ? stopTrackedSyntheticRun : readTrackedRun)(target, async reply => {
       if (reply.status === 401 || reply.status === 403) throw new Error("Check your sandbox token.");
       if (!reply.ok) throw new Error("Saved run status is unavailable. No new run was started.");
       try { return await reply.json(); }
       catch { throw new Error("Unable to read saved run status. Check this run again."); }
     });
-    if (!result || result.run_id !== canonicalId || result.mode !== "synthetic" || !runExecutions.has(result.execution)
-      || result.delivery !== "unknown" || !Array.isArray(result.events) || !result.events.every(isRunEvent)) throw new Error("Unexpected run status response.");
-    if (result.execution === "stop_recorded" ? !getStopReceipt(result) : result.events.some(e => e.kind === "stop_recorded"))
-      throw new Error("Stop evidence is inconsistent. Check this run again.");
+    const tracked = parseTrackedRun(result, canonicalId);
     requireSameConnection(requestGeneration);
-    setObserved({ value: result, generation: requestGeneration });
+    setObserved({ value: tracked, generation: requestGeneration });
   }
   async function openExisting(runId: string, stop = false) {
     if (!isRunUuid(runId) || inFlight.current || !network.isCurrent(generation)) return;

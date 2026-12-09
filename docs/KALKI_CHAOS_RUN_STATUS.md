@@ -375,3 +375,12 @@ The dashboard does not infer worker liveness, a stall, or process exit
 from any of them. Worker milestones remain separate. Contradictory
 terminal or duplicate deadline events in a reconciliation snapshot
 fall back to an unconfirmed status. No polling or replay is added.
+
+### Batch 31: reject contradictory status snapshots at the boundary
+
+Before rendering either receipt or enabling Stop, the dashboard verifies
+that the authenticated GET or Stop reply names the requested synthetic
+run and that its terminal event matches its execution status. A deadline
+can be present only in reconciliation; repeated deadlines, premature
+save events, and incompatible stop or save receipts are not accepted.
+An uncertain read clears the observation and does not replay the run.

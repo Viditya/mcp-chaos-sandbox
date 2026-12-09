@@ -325,3 +325,33 @@ test("run status distinguishes the execution window from worker health", async (
   assert.match(state("lease_open", [...events, deadline]), /Execution status unconfirmed/);
   assert.match(state("needs_reconciliation", [...events, deadline]), /not proof the worker stopped/);
 });
+
+test("dashboard rejects terminal evidence that contradicts authenticated run status", async () => {
+  const { parseTrackedRun } = await vite.ssrLoadModule("/ChaosRunPanel.tsx");
+  const id = "a11e4ccd-cc12-4bfa-8032-2433f6c91042";
+  const base = { run_id: id, mode: "synthetic", delivery: "unknown", events: [claim] };
+  const deadline = { seq: 3, kind: "execution_deadline_reached", at: saved.at + 1 };
+  const stop = { ...deadline, kind: "stop_recorded" };
+  for (const [execution, events] of [
+    ["lease_open", [claim]],
+    ["needs_reconciliation", [claim]],
+    ["needs_reconciliation", [claim, deadline]],
+    ["stop_recorded", [claim, stop]],
+    ["result_saved", [claim, saved]],
+  ]) {
+    const response = { ...base, execution, events };
+    assert.equal(parseTrackedRun(response, id), response);
+  }
+  for (const [execution, events] of [
+    ["lease_open", [claim, deadline]], ["lease_open", [claim, saved]],
+    ["needs_reconciliation", [claim, saved]], ["needs_reconciliation", [claim, stop]],
+    ["needs_reconciliation", [claim, deadline, { ...deadline, seq: 4 }]],
+    ["result_saved", [claim]], ["result_saved", [claim, saved, deadline]],
+    ["stop_recorded", [claim]], ["stop_recorded", [claim, stop, deadline]],
+  ]) {
+    assert.throws(() => parseTrackedRun({ ...base, execution, events }, id), /inconsistent/i);
+  }
+  const open = { ...base, execution: "lease_open" };
+  assert.throws(() => parseTrackedRun(open, "different-run"), /Unexpected run status response/);
+  assert.throws(() => parseTrackedRun({ ...open, delivery: "verified" }, id), /Unexpected run status response/);
+});
