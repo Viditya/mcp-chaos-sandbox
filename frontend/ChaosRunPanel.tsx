@@ -3,17 +3,9 @@ import { getSavedReceipt, isRunEvent, RunReceipt, type RunEvent } from "./RunRec
 import { getWorkerEvidence, WorkerEvidence } from "./WorkerEvidence";
 
 import { isRunUuid, loadRunReference, saveRunReference, type RunReference } from "./runReference";
-import { readTrackedRun, RunTransportError, stopTrackedSyntheticRun, withRunDeadline } from "./runTransport";
+import { createRunNetwork, initialRunNetwork, readTrackedRun, RunTransportError, stopTrackedSyntheticRun, withRunDeadline } from "./runTransport";
 
-function subscribeNetwork(notify: () => void) {
-  window.addEventListener("online", notify);
-  window.addEventListener("offline", notify);
-  return () => {
-    window.removeEventListener("online", notify);
-    window.removeEventListener("offline", notify);
-  };
-}
-const browserOffline = () => navigator.onLine === false;
+const initialNetworkSnapshot = () => initialRunNetwork;
 
 export function getRunIdForInspection(response: Pick<Response, "ok" | "status" | "headers">): string | null {
   if (!response.ok && response.status !== 409 && response.status !== 504) return null;
@@ -38,8 +30,10 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
-  const offline = useSyncExternalStore(subscribeNetwork, browserOffline, () => false);
-  const [run, setRun] = useState<Run | null>(null);
+  const [network] = useState(() => createRunNetwork(() => navigator.onLine === false, () => window));
+  const { offline, generation } = useSyncExternalStore(network.subscribe, network.getSnapshot, initialNetworkSnapshot);
+  const [observed, setObserved] = useState<{ value: Run; generation: number } | null>(null);
+  const run = !offline && observed?.generation === generation ? observed.value : null;
   const [hindiDelivery, setHindiDelivery] = useState(false);
   const [deliveryError, setDeliveryError] = useState(false);
   const [message, setMessage] = useState("");
@@ -70,7 +64,11 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
       return consume(response);
     });
   }
-  async function inspect(runId: string, stop = false) {
+  function requireSameConnection(requestGeneration: number) {
+    if (!network.isCurrent(requestGeneration)) throw new RunTransportError("interrupted");
+  }
+  async function inspect(runId: string, requestGeneration: number, stop = false) {
+    requireSameConnection(requestGeneration);
     const canonicalId = runId.toLowerCase();
     const target = { apiBasePath, runId: canonicalId, token };
     const result: Run = await (stop ? stopTrackedSyntheticRun : readTrackedRun)(target, async reply => {
@@ -84,30 +82,35 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     const stops = result.events.filter(e => e.kind === "stop_recorded").length;
     if (result.execution === "stop_recorded" ? stops !== 1 || result.events.some(e => e.kind === "result_saved" || e.kind === "execution_deadline_reached") : stops !== 0)
       throw new Error("Stop evidence is inconsistent. Check this run again.");
-    setRun(result);
+    requireSameConnection(requestGeneration);
+    setObserved({ value: result, generation: requestGeneration });
   }
   async function openExisting(runId: string, stop = false) {
-    if (!isRunUuid(runId) || inFlight.current || browserOffline()) return;
+    if (!isRunUuid(runId) || inFlight.current || !network.isCurrent(generation)) return;
+    const requestGeneration = generation;
     inFlight.current = true;
     setBusy(true);
     setMessage("");
-    setRun(null);
+    setObserved(null);
     setHindiDelivery(false);
     setDeliveryError(false);
     setOverlapId(runId);
     try {
-      await inspect(runId, stop);
+      await inspect(runId, requestGeneration, stop);
     } catch {
       setMessage(stop
         ? "Stop not confirmed. Open this run again to check server status. Nothing retries automatically."
-        : "Could not open this run. Check the run ID and sandbox token. No new run was started.");
+        : !network.isCurrent(requestGeneration)
+          ? "Connection changed. Open the same run again to check status."
+          : "Could not open this run. Check the run ID and sandbox token. No new run was started.");
     } finally {
       inFlight.current = false;
       setBusy(false);
     }
   }
   async function checkHindiDelivery(runId: string) {
-    if (inFlight.current || browserOffline()) return;
+    if (inFlight.current || !network.isCurrent(generation)) return;
+    const requestGeneration = generation;
     inFlight.current = true;
     setBusy(true);
     setHindiDelivery(false);
@@ -121,6 +124,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
       if (!reply || reply.run_id !== runId || reply.field !== "date" || reply.lang !== "hi"
         || reply.delivery !== "unknown" || reply.answer !== "अज्ञात")
         throw new Error("Unexpected delivery evidence.");
+      requireSameConnection(requestGeneration);
       setHindiDelivery(true);
     } catch {
       setDeliveryError(true);
@@ -130,16 +134,17 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     }
   }
   async function act(startNew = false) {
-    if (inFlight.current || browserOffline()) return;
+    if (inFlight.current || !network.isCurrent(generation)) return;
+    const requestGeneration = generation;
     inFlight.current = true;
     setBusy(true);
     setMessage("");
-    setRun(null);
+    setObserved(null);
     setHindiDelivery(false);
     setDeliveryError(false);
     try {
       if (!startNew && pending?.runId) {
-        await inspect(pending.runId);
+        await inspect(pending.runId, requestGeneration);
         return;
       }
       const saved = startNew || !pending ? { key: crypto.randomUUID() } : pending;
@@ -159,7 +164,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
       setPending(opened);
       try { saveRunReference(sessionStorage, opened); }
       catch { setStorageWarning("Run ID could not be saved in this tab. After reload, use the same request key."); }
-      await inspect(runId);
+      await inspect(runId, requestGeneration);
     } catch (error) {
       if (error instanceof RunTransportError) {
         const note = error.reason === "timeout" ? "Browser request timed out." : "Connection interrupted.";
@@ -178,7 +183,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     <p>Runs a fixed fixture through the KALKI backend. No external tools or model calls.</p>
     <div className="ks-actions ks-run-actions">
       <label>Run sandbox token<input type="password" autoComplete="off" disabled={busy}
-        value={token} onChange={e => {setToken(e.target.value); setRun(null); setMessage(""); setHindiDelivery(false); setDeliveryError(false);}} /></label>
+        value={token} onChange={e => {setToken(e.target.value); setObserved(null); setMessage(""); setHindiDelivery(false); setDeliveryError(false);}} /></label>
       <button type="button" disabled={!token.trim() || busy || offline || initial.unavailable}
         onClick={() => void act()}>
         {pending?.runId ? "Check saved run" : pending ? "Retry same fixture" : "Start tracked fixture"}
@@ -196,7 +201,8 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     </div>
     <p role="status">{initial.unavailable ? "Run references unavailable in this tab. Nothing was submitted." :
       offline ? "Browser reports offline. Reconnect to continue; nothing retries automatically." :
-      busy ? "Waiting for server. This does not confirm a live run." : message || (run ? labels[run.execution] : pending ?
+      busy ? "Waiting for server. This does not confirm a live run." : message || (run ? labels[run.execution] :
+        generation > 0 && (pending || overlapId) ? "Connection restored. Check the same run before taking another action." : pending ?
         "Saved reference found. Enter the token to check." : "No tracked run in this tab.")}</p>
     {storageWarning && <p role="alert">{storageWarning}</p>}
     {(run?.run_id || pending?.runId) && <p>Run ID: <code style={{ overflowWrap: "anywhere" }}>{run?.run_id || pending?.runId}</code></p>}
