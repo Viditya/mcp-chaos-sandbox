@@ -47,6 +47,13 @@ if sys.argv[1] in ("hold", "peer"):
                     time.sleep(0.01)
         return real_complete(self, key, run_id, result)
     run_ledger.RunLedger.complete = complete
+if sys.argv[1] == "drop-stop-ack":
+    real_stop = run_ledger.RunLedger.stop
+    def stop(self, run_id):
+        real_stop(self, run_id)
+        if self.status(run_id)["execution"] == "stop_recorded":
+            os._exit(72)  # durable Stop, no HTTP response
+    run_ledger.RunLedger.stop = stop
 uvicorn.run("backend.main:app", host="127.0.0.1", port=0, log_level="info", access_log=False)
 """
 
@@ -254,3 +261,64 @@ def test_operator_stop_beats_inflight_commit_across_processes(tmp_path):
         assert call(origin, resource)[2] == expected
         assert call(origin, path, payload)[:2] == (409, rid)
         assert call(origin, "/api/v1/runs/00000000-0000-0000-0000-000000000000/stop", {})[0] == 404
+
+
+def test_lost_stop_reply_recovers_by_reading_same_run_after_restart(tmp_path):
+    token = uuid4().hex + uuid4().hex
+    env = {"PATH": os.defpath, "SANDBOX_BEARER_TOKEN": token,
+           "KALKI_MEMORY_DB": str(tmp_path / "lost-stop.db"),
+           "KALKI_PAID_ENABLED": "0", "KALKI_OBSERVABILITY": "off",
+           "KALKI_FIXTURE_SYNC_DIR": str(tmp_path)}
+    execute = "/api/v1/chaos/execute"
+    payload = {"session_id": "lost-stop", "idempotency_key": "parallel-fixture",
+               "intent_query": "One synthetic operation", "intent_confidence": 1,
+               "target_sandbox": "chaos-harness"}
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+
+    def call(origin, path, body=None):
+        req = Request(origin + path, data=json.dumps(body).encode() if body is not None else None,
+                      headers=headers)
+        try:
+            response = build_opener(ProxyHandler({})).open(req, timeout=12)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            return response.code, response.headers.get("X-KALKI-Run-ID"), json.load(response)
+
+    with server(tmp_path, env, "hold") as (_, worker):
+        with server(tmp_path, env, "drop-stop-ack") as (stopping, origin):
+            with ThreadPoolExecutor(1) as pool:
+                work = pool.submit(call, worker, execute, payload)
+                trace = tmp_path / "hold.commit-attempts"
+                try:
+                    deadline = time.monotonic() + 4
+                    while not trace.exists() or not trace.read_text().strip():
+                        assert not work.done() and time.monotonic() < deadline
+                        time.sleep(.02)
+                    rid = trace.read_text().strip()
+                    path = f"/api/v1/runs/{rid}"
+                    assert call(origin, path)[2]["execution"] == "lease_open"
+                    conn = http.client.HTTPConnection("127.0.0.1", int(origin.rsplit(":", 1)[1]), timeout=5)
+                    try:
+                        conn.request("POST", path + "/stop", body="{}", headers=headers)
+                        with pytest.raises(http.client.RemoteDisconnected):
+                            conn.getresponse()
+                    finally:
+                        conn.close()
+                    assert stopping.wait(timeout=5) == 72
+                finally:
+                    (tmp_path / "release").touch()
+                assert work.result(timeout=7)[:2] == (409, rid)
+
+    with server(tmp_path, env, "peer") as (_, reopened):
+        code, _, receipt = call(reopened, path)  # GET before any repeat Stop or execute
+        assert code == 200 and receipt["run_id"] == rid
+        assert receipt["execution"] == "stop_recorded" and receipt["delivery"] == "unknown"
+        assert receipt["lease_until"] == 0
+        assert [event["kind"] for event in receipt["events"]] == [
+            "claimed", "gate_evaluated", "worker_started", "worker_returned", "stop_recorded"]
+        assert call(reopened, path + "/stop", {})[2] == receipt
+        assert call(reopened, execute, payload)[:2] == (409, rid)
+        assert not (tmp_path / "peer.commit-attempts").exists()
+        assert call(reopened, path)[2] == receipt
+        assert trace.read_text().splitlines() == [rid]
