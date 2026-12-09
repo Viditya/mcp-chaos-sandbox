@@ -125,7 +125,10 @@ export function ModelStudio() {
       <h2 id="ks-result">{result.selected ? labels[result.selected] + ' · ' + result.model : 'No model answered'}</h2>
       {result.prompt_version && <p>Assigned prompt: <code>{result.prompt_version}</code></p>}
       <ol>{result.attempts.map(t => <li key={t.tier}><b>{labels[t.tier]}</b> {errorLabels[t.status] || t.status} <span>{t.ms} ms</span></li>)}</ol>
-      {result.answer && <p className="ks-answer">{result.answer}</p>}
+      {result.answer && <>
+        <p className="ks-note">Answer not independently verified.</p>
+        <p className="ks-answer">{result.answer}</p>
+      </>}
       <p className="ks-note">New reservation for this request: {money(result.reserved_usd_micros)}</p>
     </section>}
   </main>;

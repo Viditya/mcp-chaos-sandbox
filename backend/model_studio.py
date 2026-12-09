@@ -296,4 +296,5 @@ async def execute(run: Run, request: Request, response: Response) -> dict:
         await run_in_threadpool(studio.trace, run, result, started)
     return {"run_id": str(run.run_id), "mode": run.mode, "selected": result["selected"],
             "model": result["model"], "prompt_version": result["prompt_version"], "answer": result["answer"], "attempts": result["attempts"],
+            "answer_verification": "not_performed",
             "reserved_usd_micros": result["new_reservation"]}

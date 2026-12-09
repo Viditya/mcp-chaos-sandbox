@@ -87,3 +87,11 @@ The UI reports new reservations, not lifetime billed amounts. Verify with
 synthetic transport, a controlled clock, and existing timeout/replay and
 concurrency tests. No live provider calls, provider billing changes, canary
 changes or rollout. Rollback does not release existing reservations.
+
+### Free-form answers are not evidence
+
+The run response sets `answer_verification` to `not_performed` for every
+successful request, including simulation and responses declaring themselves
+verified. A model reply is text, not a receipt, a tool result, or a correctness
+check. The UI labels answer text accordingly. Provider output is never parsed
+for this field. No receipt endpoint, routing, budget, or rollout changes.
