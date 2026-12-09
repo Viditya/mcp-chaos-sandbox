@@ -3,7 +3,7 @@ import { getSavedReceipt, getStopReceipt, isRunEvent, RunReceipt, type RunEvent 
 import { getWorkerEvidence, WorkerEvidence } from "./WorkerEvidence";
 
 import { isRunUuid, loadRunReference, saveRunReference, type RunReference } from "./runReference";
-import { createRunNetwork, initialRunNetwork, readTrackedRun, RunTransportError, stopTrackedSyntheticRun, withRunDeadline } from "./runTransport";
+import { createRunNetwork, initialRunNetwork, readSyntheticDeliveryDate, readTrackedRun, RunTransportError, stopTrackedSyntheticRun, withRunDeadline } from "./runTransport";
 
 const initialNetworkSnapshot = () => initialRunNetwork;
 
@@ -124,14 +124,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     setHindiDelivery(false);
     setDeliveryError(false);
     try {
-      const reply = await request("/api/v1/runs/" + runId + "/delivery-answer?lang=hi&field=date",
-        undefined, response => {
-          if (!response.ok) throw new Error("Delivery answer unavailable.");
-          return response.json();
-        });
-      if (!reply || reply.run_id !== runId || reply.field !== "date" || reply.lang !== "hi"
-        || reply.delivery !== "unknown" || reply.answer !== "अज्ञात")
-        throw new Error("Unexpected delivery evidence.");
+      await readSyntheticDeliveryDate({ apiBasePath, runId, token });
       requireSameConnection(requestGeneration);
       setHindiDelivery(true);
     } catch {
@@ -222,7 +215,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
       <RunReceipt receipt={receipt} stopReceipt={stopReceipt} />
       <button lang="hi" type="button" disabled={busy || offline || !token.trim()}
         onClick={() => void checkHindiDelivery(run.run_id)}>डिलीवरी की स्थिति देखें</button>
-      {hindiDelivery && <p lang="hi" aria-live="polite">डिलीवरी की पुष्टि नहीं हुई। तारीख: अज्ञात।</p>}
+      {hindiDelivery && <p lang="hi" aria-live="polite">तारीख: अज्ञात। इस टेस्ट रन में बाहरी डिलीवरी की रसीद नहीं है।</p>}
       {deliveryError && <p lang="hi" role="alert">डिलीवरी की स्थिति नहीं पढ़ सके। फिर से जाँचें।</p>}
       <ol>{run.events.filter(event => event.kind !== "worker_started" && event.kind !== "worker_returned").map(event => <li key={event.seq}>{event.kind === "claimed" ? "Claim recorded" :
         event.kind === "gate_evaluated" ? "Synthetic request gate evaluated" :

@@ -348,3 +348,12 @@ no conflicting save or deadline event; the receipt exposes its server
 event number and timestamp without claiming local save or delivery.
 Automated checks cover markup and evidence; keyboard and TalkBack
 behavior still need a browser/device check.
+
+### Batch 17: why a delivery answer is unknown
+
+The authenticated synthetic delivery-answer route reports the reason
+`synthetic_no_external_receipt`. This is not a provider lookup and does
+not assert that delivery failed. The dashboard only shows the Hindi
+unknown date after one read-only response from the same run matches the
+expected field, language, status and reason. Old or mismatched responses
+show an unavailable status rather than implying external confirmation.
