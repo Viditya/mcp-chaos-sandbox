@@ -75,3 +75,20 @@ fixture. The real provider path is deliberately absent; this does not verify
 Google scope strings or credentials. The next offline rehearsal must check
 the appropriate grant before each effect, including after restart. A live
 rehearsal needs separate consent and a dedicated staging destination.
+
+## Local staging rehearsal and separate live gate
+
+The rehearsal only selects a fixed fake account and folder. It rechecks the
+current grant at create/read-back, including after restart, and refuses even a
+cached receipt when read permission is gone. If a create reply is lost,
+read-only permission can recover the original object instead of creating it
+again. If a grant expires after the initial check but before create, a pending
+record may remain, but no file or index entry is written.
+
+Before a live experiment, separately approve exactly one synthetic file in
+one named test account/folder, with permission to create that file and read it
+back. No secrets in this repo, no production/shared-drive access, and no
+automatic retries. A live adapter and evidence binding still need implementation
+and verification. Run read-only preflight, then create once, verify by
+independent object read-back and index receipt; halt on ambiguous evidence.
+Clean up only if the approval covers cleanup. No live mode exists here.
