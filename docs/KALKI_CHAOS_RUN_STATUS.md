@@ -280,3 +280,12 @@ run with an authenticated GET before any retry. The read confirms one
 Stop event, no saved result, and unknown delivery. Neither reissuing Stop
 nor retrying the original execution adds work. The dropped response alone
 does not confirm Stop. This is a synthetic HTTP test, not a device test.
+
+### Operator Stop after an already-saved result
+
+If the Execute connection dies after the save transaction, a lost reply
+does not mean the work is still running. A fresh authenticated status
+read shows the original local receipt. Concurrent Stop requests from
+independent servers preserve that receipt and add no Stop event. Exact
+execution retries return the original result; a changed request using the
+same key still conflicts. No external delivery is inferred.
