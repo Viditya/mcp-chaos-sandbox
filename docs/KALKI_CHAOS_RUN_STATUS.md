@@ -262,3 +262,12 @@ Stop against a blocked commit; replay/restart must not resave. A clean
 mobile-width browser context opens the known run with token and GET only.
 Rollback is compatible with the existing tables: previous code will see
 the stopped run as needing reconciliation (lease zero), not as stopped.
+
+### Stop versus deadline regression coverage
+
+Test both write orders and a simultaneous race through independent SQLite
+connections. The first committed terminal event wins: Stop remains
+`stop_recorded`, while a prior deadline remains `needs_reconciliation`
+with its original deadline event. Reopening and retrying must preserve that
+event, reject a late worker result, and leave delivery unknown. This tests
+the local ledger, not process cancellation or external delivery.
