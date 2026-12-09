@@ -538,3 +538,70 @@ def test_known_run_receipt_requires_its_sandbox_token_and_ledger(tmp_path):
             assert call(second, "/api/v1/runs", token_b)[0] == 404
             assert call(first, known, token_a) == initial
             assert call(first, known + "/delivery-answer", token_a)[3]["delivery"] == "unknown"
+
+
+def test_lost_deadline_response_preserves_fence_across_restart(tmp_path):
+    token = uuid4().hex + uuid4().hex
+    env = {
+        "PATH": os.defpath, "SANDBOX_BEARER_TOKEN": token,
+        "KALKI_MEMORY_DB": str(tmp_path / "isolated.db"),
+        "KALKI_PAID_ENABLED": "0", "KALKI_OBSERVABILITY": "off",
+    }
+    start = START.replace('uvicorn.run(', r"""
+if sys.argv[1] == "drop-deadline-ack":
+    import asyncio
+    from backend import main
+    main.SYNTHETIC_DEADLINE_SECONDS = 0.25
+    async def wait_for_deadline(worker):
+        await worker()
+        await asyncio.Event().wait()
+    main.execute_with_chaos_harness = wait_for_deadline
+    real_deadline = run_ledger.RunLedger.record_deadline
+    def record_deadline(self, key, run_id):
+        committed = real_deadline(self, key, run_id)
+        if key == "deadline-restart" and committed:
+            os._exit(74)
+        return committed
+    run_ledger.RunLedger.record_deadline = record_deadline
+uvicorn.run(""")
+    path = "/api/v1/chaos/execute"
+    body = {"session_id": "deadline-restart", "idempotency_key": "deadline-restart",
+            "intent_query": "Synthetic deadline recovery", "intent_confidence": 1,
+            "target_sandbox": "chaos-harness"}
+    opener = build_opener(ProxyHandler({}))
+
+    def call(origin, resource, data=None):
+        request = Request(origin + resource, data=json.dumps(data).encode() if data is not None else None,
+                          headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
+        try:
+            response = opener.open(request, timeout=5)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            return response.code, response.headers.get("X-KALKI-Run-ID"), json.load(response)
+
+    with server(tmp_path, env, "drop-deadline-ack", start=start) as (crashed, origin):
+        with pytest.raises((http.client.RemoteDisconnected, ConnectionResetError)):
+            call(origin, path, body)
+        assert crashed.wait(timeout=5) == 74
+
+    with sqlite3.connect(env["KALKI_MEMORY_DB"]) as db:
+        ((original_id,),) = db.execute(
+            "SELECT run_id FROM chaos_runs WHERE request_key=?", (body["idempotency_key"],)
+        ).fetchall()
+    expected_events = ["claimed", "gate_evaluated", "worker_started", "worker_returned",
+                       "execution_deadline_reached"]
+    with server(tmp_path, env, "after-deadline-ack-loss") as (recovered, origin):
+        assert recovered.pid != crashed.pid
+        resource = f"/api/v1/runs/{original_id}"
+        code, _, receipt = call(origin, resource)
+        assert code == 200 and receipt["run_id"] == original_id
+        assert receipt["execution"] == "needs_reconciliation"
+        assert receipt["delivery"] == "unknown"
+        assert [event["kind"] for event in receipt["events"]] == expected_events
+        for _ in range(2):
+            status, replay_id, failure = call(origin, path, body)
+            assert (status, replay_id) == (409, original_id)
+            assert "needs reconciliation" in failure["detail"]
+        assert call(origin, resource + "/stop", {})[2] == receipt
+        assert call(origin, resource)[2] == receipt

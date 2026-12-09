@@ -35,3 +35,12 @@ Fail before dispatch if the list or search input contract differs. Then verify
 search result and provenance against the fixture. This verifies the visible
 tool surface of the fixture process, not filesystem immutability, runtime
 provider authorization, or MCP readiness in deployed environments.
+
+## Lost deadline response
+
+Exercise a real loopback process exit immediately after committing an execution
+deadline and before sending its HTTP 504. The same authenticated request on a
+fresh process must return 409 with the original run ID. Its receipt must keep
+one deadline event, no result save, and unknown delivery. Repeated submission
+and a later Stop must leave the receipt unchanged. This is a synthetic crash
+fixture, not a claim about production process or delivery recovery.
