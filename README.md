@@ -204,7 +204,8 @@ docker compose up --build
    uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
    ```
    * Live Dashboard: `http://127.0.0.1:8000`
-   * Health Check: `http://127.0.0.1:8000/health`
+   * Health Check: `http://127.0.0.1:8000/health` (liveness only)
+   * Baseline HTTP Readiness: `http://127.0.0.1:8000/ready` ([scope](docs/KALKI_HTTP_READINESS.md))
    * SSE Stream: `http://127.0.0.1:8000/api/v1/chaos/stream`
 
 ---

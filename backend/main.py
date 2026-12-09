@@ -5,10 +5,11 @@ SSE Telemetry Stream, and Stage-Level Aggregator Ground-Truth Verification.
 
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 import hashlib
 import json
 import os
+import sqlite3
 from pathlib import Path
 from typing import AsyncGenerator, Dict, Any, List
 from uuid import UUID
@@ -25,7 +26,7 @@ load_dotenv(dotenv_path=env_path)
 
 
 try:  # Supports both ``uvicorn backend.main:app`` and tests importing from backend/.
-    from .auth import require_bearer_token
+    from .auth import configured_bearer_token, require_bearer_token
     from .schemas import (
         AggregatorVerificationReport,
         ChaosConfig,
@@ -49,7 +50,7 @@ try:  # Supports both ``uvicorn backend.main:app`` and tests importing from back
     from .run_ledger import RunLedger, WorkerEvent
     from .delivery_answer import DeliveryField, Language, ShipmentEvidence, render_delivery_answer
 except ImportError:  # pragma: no cover - exercised by the legacy direct-module test layout.
-    from auth import require_bearer_token
+    from auth import configured_bearer_token, require_bearer_token
     from schemas import (
         AggregatorVerificationReport,
         ChaosConfig,
@@ -169,6 +170,52 @@ async def health_check() -> Dict[str, Any]:
     }
 
 
+
+
+@app.get("/ready")
+def readiness_check(request: Request) -> JSONResponse:
+    """Check baseline HTTP dependencies, not external service readiness."""
+    state = request.app.state
+    memory = getattr(state, "memory_sqlite", None)
+    local_initialized = all(
+        getattr(state, dependency, None) is not None
+        for dependency in ("memory_sqlite", "model_studio", "knowledge_index")
+    )
+    sqlite_status = "not_initialized"
+    if local_initialized and memory is not None:
+        sqlite_status = "unavailable"
+        try:
+            uri = Path(memory.database_path).resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True, timeout=0.25)) as db:
+                for stmt in (
+                    "SELECT 1 FROM pinned_memory LIMIT 0",
+                    "SELECT 1 FROM rolling_summaries LIMIT 0",
+                    "SELECT 1 FROM model_studio_budget LIMIT 0",
+                    "SELECT 1 FROM indexed_documents LIMIT 0",
+                ):
+                    db.execute(stmt)
+            sqlite_status = "ok"
+        except (OSError, RuntimeError, sqlite3.Error):
+            pass
+    auth_status = "ok" if configured_bearer_token() is not None else "invalid"
+    graph = getattr(state, "memory_graph", None)
+    graph_status = "initialized_at_startup" if graph is not None else (
+        "not_initialized" if os.getenv("QDRANT_URL") else "disabled"
+    )
+    ready = sqlite_status == auth_status == "ok"
+    return JSONResponse(
+        status_code=200 if ready else 503,
+        headers={"Cache-Control": "no-store"},
+        content={
+            "status": "ready" if ready else "not_ready",
+            "checks": {
+                "sqlite_read": sqlite_status,
+                "bearer_config": auth_status,
+                "graph_memory": graph_status,
+                "mcp_stdio": "not_checked_by_http",
+            },
+        },
+    )
 
 
 @app.post("/api/v1/mcp/register-tool")
