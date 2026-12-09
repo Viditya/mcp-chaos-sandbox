@@ -25,14 +25,19 @@ class ConfirmedDelivery:
 
 @dataclass(frozen=True, kw_only=True)
 class ShipmentEvidence:
-    """Trusted server facts. Dispatch and delivery are independent evidence."""
+    """Trusted server facts. Order and dispatch do not verify delivery."""
 
     dispatched_on: date | None = None
+    ordered_quantity: int | None = None
     delivery_receipt: ConfirmedDelivery | None = None
 
     def __post_init__(self):
         if self.dispatched_on is not None and type(self.dispatched_on) is not date:
             raise ValueError("Dispatch date must be a calendar date.")
+        if self.ordered_quantity is not None and (
+            type(self.ordered_quantity) is not int or self.ordered_quantity < 0
+        ):
+            raise ValueError("Order quantity must be a nonnegative integer.")
         if self.delivery_receipt is not None and type(self.delivery_receipt) is not ConfirmedDelivery:
             raise ValueError("Delivery evidence must be a confirmed delivery receipt.")
 
