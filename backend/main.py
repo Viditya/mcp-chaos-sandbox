@@ -47,7 +47,7 @@ try:  # Supports both ``uvicorn backend.main:app`` and tests importing from back
     from .private_chat_api import router as private_chat_router
     from .model_studio import Studio, router as model_studio_router
     from .run_ledger import RunLedger, WorkerEvent
-    from .delivery_answer import DeliveryField, Language, render_delivery_answer
+    from .delivery_answer import DeliveryField, Language, ShipmentEvidence, render_delivery_answer
 except ImportError:  # pragma: no cover - exercised by the legacy direct-module test layout.
     from auth import require_bearer_token
     from schemas import (
@@ -67,7 +67,7 @@ except ImportError:  # pragma: no cover - exercised by the legacy direct-module 
     from private_chat_api import router as private_chat_router
     from model_studio import Studio, router as model_studio_router
     from run_ledger import RunLedger, WorkerEvent
-    from delivery_answer import DeliveryField, Language, render_delivery_answer
+    from delivery_answer import DeliveryField, Language, ShipmentEvidence, render_delivery_answer
 
 
 gatekeeper = System1Gatekeeper(confidence_threshold=0.70, max_failures=2)
@@ -228,7 +228,7 @@ def get_delivery_answer(
     # Synthetic results cannot confirm external delivery, even when saved.
     return {"run_id": str(run_id), "field": field, "lang": lang, "delivery": "unknown",
             "reason": "synthetic_no_external_receipt",
-            "answer": render_delivery_answer(field, lang, evidence=None)}
+            "answer": render_delivery_answer(field, lang, ShipmentEvidence())}
 
 
 @app.post("/api/v1/chaos/execute", response_model=TelemetryEvent)

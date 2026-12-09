@@ -357,3 +357,12 @@ not assert that delivery failed. The dashboard only shows the Hindi
 unknown date after one read-only response from the same run matches the
 expected field, language, status and reason. Old or mismatched responses
 show an unavailable status rather than implying external confirmation.
+
+### Batch 18: dispatch is not delivery
+
+The server-side answer function accepts separate dispatch and delivery
+facts. Dispatch alone does not verify delivery or supply its date.
+A confirmed receipt can verify delivery without recording a date. Tests
+cover each case in Hindi and English. The synthetic HTTP route still
+provides no external evidence: text and query metadata are not receipts,
+and its public response shape is unchanged.

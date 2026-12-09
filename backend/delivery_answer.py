@@ -23,8 +23,23 @@ class ConfirmedDelivery:
             raise ValueError("The receipt must contain a nonnegative integer quantity.")
 
 
+@dataclass(frozen=True, kw_only=True)
+class ShipmentEvidence:
+    """Trusted server facts. Dispatch and delivery are independent evidence."""
+
+    dispatched_on: date | None = None
+    delivery_receipt: ConfirmedDelivery | None = None
+
+    def __post_init__(self):
+        if self.dispatched_on is not None and type(self.dispatched_on) is not date:
+            raise ValueError("Dispatch date must be a calendar date.")
+        if self.delivery_receipt is not None and type(self.delivery_receipt) is not ConfirmedDelivery:
+            raise ValueError("Delivery evidence must be a confirmed delivery receipt.")
+
+
 def render_delivery_answer(field: DeliveryField, lang: Language,
-                           evidence: ConfirmedDelivery | None) -> str:
+                           shipment: ShipmentEvidence) -> str:
+    evidence = shipment.delivery_receipt
     if field == "verified":
         return ("हाँ" if lang == "hi" else "YES") if evidence else ("नहीं" if lang == "hi" else "NO")
     unknown = "अज्ञात" if lang == "hi" else "UNKNOWN"

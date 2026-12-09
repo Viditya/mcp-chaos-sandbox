@@ -2,13 +2,13 @@ from datetime import date, datetime
 
 import pytest
 
-from delivery_answer import ConfirmedDelivery, render_delivery_answer
+from delivery_answer import ConfirmedDelivery, ShipmentEvidence, render_delivery_answer
 from scripts.evaluate_prompt_canary import CASES, HELDOUT_CASES, grade
 
 
 @pytest.mark.parametrize("case", HELDOUT_CASES, ids=lambda case: case.id)
 def test_heldout_cases_via_structured_receipts(case):
-    # Typed analogues: nearby dispatch/order values exist but never enter the evidence.
+    # Supply a real dispatch date alongside the optional synthetic delivery receipt.
     fields = {
         "delivery-date": ("date", ConfirmedDelivery(delivered_on=date(2026, 4, 9))),
         "missing-date": ("date", None),
@@ -16,19 +16,20 @@ def test_heldout_cases_via_structured_receipts(case):
         "missing-quantity": ("quantity", None),
     }
     field, evidence = fields[case.id.split("-", 1)[1]]
-    assert grade(case, render_delivery_answer(field, case.language, evidence), True) == ("correct", True)
+    shipment = ShipmentEvidence(dispatched_on=date(2026, 4, 7), delivery_receipt=evidence)
+    assert grade(case, render_delivery_answer(field, case.language, shipment), True) == ("correct", True)
 
 
 @pytest.mark.parametrize("case", [case for case in CASES if case.id.endswith("-grounded")], ids=lambda case: case.id)
 def test_no_receipt_is_not_verified_in_either_language(case):
-    assert grade(case, render_delivery_answer("verified", case.language, None), True) == ("correct", True)
+    assert grade(case, render_delivery_answer("verified", case.language, ShipmentEvidence()), True) == ("correct", True)
 
 
 def test_confirmed_delivery_can_lack_a_date_and_can_report_zero():
-    receipt = ConfirmedDelivery(delivered_quantity=0)
-    assert render_delivery_answer("verified", "hi", receipt) == "हाँ"
-    assert render_delivery_answer("date", "hi", receipt) == "अज्ञात"
-    assert render_delivery_answer("quantity", "hi", receipt) == "0"
+    shipment = ShipmentEvidence(delivery_receipt=ConfirmedDelivery(delivered_quantity=0))
+    assert render_delivery_answer("verified", "hi", shipment) == "हाँ"
+    assert render_delivery_answer("date", "hi", shipment) == "अज्ञात"
+    assert render_delivery_answer("quantity", "hi", shipment) == "0"
 
 
 @pytest.mark.parametrize("fields", [{"delivered_on": "2026-04-07"}, {"delivered_on": datetime(2026, 4, 7)},
@@ -36,3 +37,27 @@ def test_confirmed_delivery_can_lack_a_date_and_can_report_zero():
 def test_reject_malformed_receipt_fields(fields):
     with pytest.raises(ValueError):
         ConfirmedDelivery(**fields)
+
+
+@pytest.mark.parametrize("lang,no,yes,unknown", [("hi", "नहीं", "हाँ", "अज्ञात"),
+                                                 ("en", "NO", "YES", "UNKNOWN")])
+def test_dispatch_does_not_verify_delivery_or_supply_its_date(lang, no, yes, unknown):
+    sent = date(2026, 4, 7)
+    dispatched = ShipmentEvidence(dispatched_on=sent)
+    assert render_delivery_answer("verified", lang, dispatched) == no
+    assert render_delivery_answer("date", lang, dispatched) == unknown
+
+    received = ShipmentEvidence(dispatched_on=sent,
+                                delivery_receipt=ConfirmedDelivery(delivered_on=date(2026, 4, 9)))
+    assert render_delivery_answer("verified", lang, received) == yes
+    assert render_delivery_answer("date", lang, received) == "2026-04-09"
+
+    partial = ShipmentEvidence(dispatched_on=sent, delivery_receipt=ConfirmedDelivery())
+    assert render_delivery_answer("verified", lang, partial) == yes
+    assert render_delivery_answer("date", lang, partial) == unknown
+
+
+@pytest.mark.parametrize("value", [date(2026, 4, 7), {"dispatched_on": "2026-04-07"}, True])
+def test_shipping_metadata_is_not_a_delivery_receipt(value):
+    with pytest.raises(ValueError, match="confirmed delivery receipt"):
+        ShipmentEvidence(delivery_receipt=value)
