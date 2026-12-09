@@ -2,17 +2,31 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from uuid import uuid4
 
 from backend.knowledge_index import LocalKnowledgeIndex
 
 
+class ReconciliationBlock(str, Enum):
+    LOOKUP_UNAVAILABLE = "lookup_unavailable"
+    NO_MATCH = "no_match"
+    AMBIGUOUS_MATCH = "ambiguous_match"
+    MALFORMED_OBSERVATION = "malformed_observation"
+    CONTENT_MISMATCH = "content_mismatch"
+
+
 class Unconfirmed(RuntimeError):
     """Preserve the outbox entry; do not issue another create."""
+
+    def __init__(self, reason: ReconciliationBlock):
+        self.reason = reason
+        super().__init__(f"Provider proof is unconfirmed ({reason.value}); not retrying create.")
 
 
 @dataclass(frozen=True)
@@ -95,13 +109,28 @@ class DriveOutboxFixture:
             try:
                 matches = self.drive.find(operation)
             except TimeoutError as exc:
-                raise Unconfirmed("Provider evidence unavailable; not retrying create.") from exc
+                raise Unconfirmed(ReconciliationBlock.LOOKUP_UNAVAILABLE) from exc
+            if not isinstance(matches, list):
+                raise Unconfirmed(ReconciliationBlock.MALFORMED_OBSERVATION)
+            if not matches:
+                raise Unconfirmed(ReconciliationBlock.NO_MATCH)
             if len(matches) != 1:
-                raise Unconfirmed("Provider evidence is missing or ambiguous; not retrying create.")
+                raise Unconfirmed(ReconciliationBlock.AMBIGUOUS_MATCH)
             file = matches[0]
 
-        if self.digest(file.content) != digest:
-            raise Unconfirmed("Provider content does not match intent; not indexing.")
+        if not (
+            isinstance(file, FakeFile)
+            and isinstance(file.file_id, str)
+            and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", file.file_id)
+            and isinstance(file.content, str)
+        ):
+            raise Unconfirmed(ReconciliationBlock.MALFORMED_OBSERVATION)
+        try:
+            observed_digest = self.digest(file.content)
+        except UnicodeEncodeError as exc:
+            raise Unconfirmed(ReconciliationBlock.MALFORMED_OBSERVATION) from exc
+        if observed_digest != digest:
+            raise Unconfirmed(ReconciliationBlock.CONTENT_MISMATCH)
         self.index.index(f"drive:{file.file_id}", f"fake-drive://{file.file_id}", file.content,
                          {"source_system": "fake_drive"})
         with closing(sqlite3.connect(self.path)) as db, db:
