@@ -318,3 +318,13 @@ explicit operator action. A key-only reference still requires the user to
 choose Retry same fixture. Request-level regression tests inspect the
 method, path and body and verify no extra request on HTTP errors,
 interruption and timeout; this is not a device or browser interaction test.
+
+### Batch 14: synthetic run lookup boundary
+
+Status, Stop, and delivery-answer require the sandbox operator token. A
+loopback test starts two processes with different tokens and SQLite files.
+An authenticated lookup through the other sandbox returns the same generic
+not-found response as an unknown UUID. Missing or wrong credentials see the
+same refusal for existing and unknown runs; neither process lists runs.
+This verifies the tested configuration only: a shared operator token and
+ledger do not provide per-user authorization or production tenant isolation.

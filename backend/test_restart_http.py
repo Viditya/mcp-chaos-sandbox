@@ -481,3 +481,60 @@ uvicorn.run(''', 1)
             assert call(origin, path + "/stop", {})[2] == receipts[name]
         assert call(origin, execute, payloads["saved"]) == replies["saved"]
     assert rows() == before
+
+def test_known_run_receipt_requires_its_sandbox_token_and_ledger(tmp_path):
+    """Different configured single-operator sandboxes; not a multi-tenant ACL."""
+    token_a, token_b = (uuid4().hex + uuid4().hex for _ in range(2))
+
+    def config(name, token):
+        return {
+            "PATH": os.defpath, "SANDBOX_BEARER_TOKEN": token,
+            "KALKI_MEMORY_DB": str(tmp_path / f"{name}.db"),
+            "KALKI_PAID_ENABLED": "0", "KALKI_OBSERVABILITY": "off",
+        }
+
+    opener = build_opener(ProxyHandler({}))
+
+    def call(origin, path, token=None, body=None):
+        headers = {"Content-Type": "application/json"}
+        if token is not None:
+            headers["Authorization"] = f"Bearer {token}"
+        req = Request(origin + path, data=json.dumps(body).encode() if body is not None else None,
+                      headers=headers)
+        try:
+            response = opener.open(req, timeout=5)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            return (response.code, response.headers.get("X-KALKI-Run-ID"),
+                    response.headers.get("Cache-Control"), json.load(response))
+
+    with server(tmp_path, config("first", token_a), "first") as (_, first):
+        with server(tmp_path, config("second", token_b), "second") as (_, second):
+            status, rid, _, _ = call(first, "/api/v1/chaos/execute", token_a, {
+                "session_id": "receipt-boundary", "idempotency_key": "receipt-boundary",
+                "intent_query": "Synthetic receipt boundary fixture", "intent_confidence": 1,
+                "target_sandbox": "chaos-harness",
+            })
+            assert status == 200 and rid
+            known, unknown = (f"/api/v1/runs/{key}" for key in (rid, uuid4()))
+            initial = call(first, known, token_a)
+            assert initial[:3] == (200, None, "no-store")
+            assert initial[3]["execution"] == "result_saved"
+
+            routes = (("", None), ("/delivery-answer", None), ("/stop", {}))
+            for suffix, body in routes:
+                absent = call(first, unknown + suffix, token_a, body)
+                assert absent == (404, None, "no-store", {"detail": "Run not found."})
+                assert call(second, known + suffix, token_b, body) == absent
+                assert call(second, unknown + suffix, token_b, body) == absent
+                for wrong_token in (None, token_b):
+                    denied = call(first, known + suffix, wrong_token, body)
+                    assert denied[0] in (401, 403) and denied[1] is None
+                    assert set(denied[3]) == {"detail"}
+                    assert rid not in json.dumps(denied[3])
+                    assert denied == call(first, unknown + suffix, wrong_token, body)
+            assert call(first, "/api/v1/runs", token_a)[0] == 404
+            assert call(second, "/api/v1/runs", token_b)[0] == 404
+            assert call(first, known, token_a) == initial
+            assert call(first, known + "/delivery-answer", token_a)[3]["delivery"] == "unknown"
