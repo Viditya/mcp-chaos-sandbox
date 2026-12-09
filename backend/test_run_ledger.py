@@ -141,3 +141,59 @@ class TestRunLedger(unittest.TestCase):
         self.assertEqual(reopened.status(peer.run_id)["execution"], "lease_open")
         self.assertTrue(reopened.complete("peer", peer.run_id, {}))
         self.assertFalse(reopened.record_deadline("peer", peer.run_id))
+
+    def _assert_terminal_order(self, first, *, race=False):
+        from threading import Barrier
+        from run_ledger import WorkerEvent
+
+        key = "terminal-order"
+        rid = self.ledger.claim(key, "hash").run_id
+        self.assertTrue(self.ledger.record_gate_evaluated(key, rid))
+        self.assertTrue(self.ledger.record_worker_event(key, rid, WorkerEvent.STARTED))
+        self.now = 105
+        peer = RunLedger(self.path, lambda: self.now)
+        if race:
+            ready = Barrier(2, timeout=5)
+
+            def apply(operation):
+                ready.wait()
+                return operation()
+
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                stop = workers.submit(apply, lambda: self.ledger.stop(rid))
+                timed = workers.submit(apply, lambda: peer.record_deadline(key, rid))
+                stop.result(timeout=8)
+                deadline_won = timed.result(timeout=8)
+        elif first == "stop":
+            self.ledger.stop(rid)
+            deadline_won = peer.record_deadline(key, rid)
+            self.assertFalse(deadline_won)
+        else:
+            deadline_won = peer.record_deadline(key, rid)
+            self.assertTrue(deadline_won)
+            self.ledger.stop(rid)
+
+        run_state = "needs_reconciliation" if deadline_won else "stop_recorded"
+        terminal = "execution_deadline_reached" if deadline_won else "stop_recorded"
+        reopened = RunLedger(self.path, lambda: self.now)
+        before = reopened.status(rid)
+        self.assertEqual(before["execution"], run_state)
+        self.assertEqual(before["delivery"], "unknown")
+        self.assertEqual(before["lease_until"], 105 if deadline_won else 0)
+        self.assertEqual([e["kind"] for e in before["events"]],
+                         ["claimed", "gate_evaluated", "worker_started", terminal])
+        self.assertEqual(reopened.claim(key, "hash").status, run_state)
+        self.assertFalse(reopened.record_deadline(key, rid))
+        reopened.stop(rid)
+        self.assertFalse(reopened.record_worker_event(key, rid, WorkerEvent.RETURNED))
+        self.assertFalse(reopened.complete(key, rid, {"late": True}))
+        self.assertEqual(reopened.status(rid), before)
+
+    def test_stop_then_deadline_keeps_only_stop_after_reopen(self):
+        self._assert_terminal_order("stop")
+
+    def test_deadline_then_stop_never_acknowledges_stop_after_reopen(self):
+        self._assert_terminal_order("deadline")
+
+    def test_concurrent_stop_and_deadline_record_exactly_one_winner(self):
+        self._assert_terminal_order(None, race=True)
