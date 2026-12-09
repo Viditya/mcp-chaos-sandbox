@@ -23,6 +23,15 @@ delivery. Do not route these records into API answers until a verifier checks
 all bindings and source boundaries. Verification time is not the delivery date;
 a single file also does not establish an unrelated delivered-item count.
 
-Batch 2 implements state/source validation only. Batch 3 must bind evidence to
-the exact run, operation, destination, object and index before producing a
-confirmed receipt. Until then, live delivery remains unknown.
+## Offline binding
+
+Batch 2 validates proof states and source labels. Batch 3 adds a pure offline
+verifier: require an exact match of operation, account, folder and byte digest
+between durable intent and the discovered provider object. Require an exact
+match of run, operation, object ID, byte digest, index namespace, document ID and
+indexed-text digest between that evidence and the persisted index readback.
+A missing or ambiguous observation is unknown; matching fixture input yields
+fixture confirmation only. This helper does not independently retrieve the
+observations or verify their timestamps, and is not wired into the API.
+Live delivery remains unknown. Validate durable readback with fake providers
+before wiring a live adapter separately.
