@@ -209,6 +209,12 @@ def get_run(run_id: UUID, response: Response, _token: str = Depends(require_bear
     return result
 
 
+@app.post("/api/v1/runs/{run_id}/stop")
+def stop_run(run_id: UUID, response: Response, _token: str = Depends(require_bearer_token)) -> dict:
+    _run_ledger().stop(str(run_id))
+    return get_run(run_id, response, _token)
+
+
 @app.get("/api/v1/runs/{run_id}/delivery-answer")
 def get_delivery_answer(
     run_id: UUID,
@@ -240,6 +246,8 @@ async def execute_sandbox_task(
         headers["X-KALKI-Run-ID"] = claim.run_id
     if claim.status == "conflict":
         raise HTTPException(status_code=409, detail="Idempotency key was already used with a different request body.", headers=headers)
+    if claim.status == "stop_recorded":
+        raise HTTPException(status_code=409, detail="Stop recorded; this execution will not replay.", headers=headers)
     if claim.status == "needs_reconciliation":
         raise HTTPException(status_code=409, detail="Previous execution is incomplete and needs reconciliation.", headers=headers)
     if claim.status == "lease_open":
@@ -252,7 +260,7 @@ async def execute_sandbox_task(
 
     def finish(result: TelemetryEvent) -> TelemetryEvent:
         if not ledger.complete(request.idempotency_key, claim.run_id, result.model_dump(mode="json")):
-            raise HTTPException(status_code=409, detail="Execution lease expired; result was not committed.", headers=headers)
+            raise HTTPException(status_code=409, detail="Execution cannot commit; check the current run status.", headers=headers)
         return result
 
     action, reason = gatekeeper.evaluate(request)

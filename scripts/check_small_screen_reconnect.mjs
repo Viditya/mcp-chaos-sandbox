@@ -124,7 +124,26 @@ try {
   await region.getByRole("button", { name: "डिलीवरी की स्थिति देखें" }).click();
   await region.getByText("डिलीवरी की पुष्टि नहीं हुई। तारीख: अज्ञात।", { exact: true }).waitFor();
   assert.equal(postKeys.length, 2);
-  console.log(JSON.stringify({ hindi_delivery: "unknown", viewport_css_px: 360, tap_target_css_px: action.height, post_attempts: 2,
+  const second = await browser.newContext({ viewport: { width: 360, height: 760 } });
+  const fresh = await second.newPage();
+  const freshRequests = [];
+  fresh.on("request", request => {
+    if (new URL(request.url()).pathname.startsWith("/api/v1/")) {
+      freshRequests.push([request.method(), new URL(request.url()).pathname]);
+    }
+  });
+  await fresh.goto(url);
+  await fresh.getByRole("button", { name: "Chaos Monitor" }).click();
+  const freshRegion = fresh.getByRole("region", { name: "Tracked synthetic run" });
+  assert.equal(await freshRegion.getByLabel("Run sandbox token").inputValue(), "");
+  await freshRegion.getByLabel("Run sandbox token").fill(token);
+  await freshRegion.getByLabel("Existing run ID").fill(postRunIds[0]);
+  await freshRegion.getByRole("button", { name: "Open existing run" }).click();
+  await freshRegion.getByText("Local save: verified.", { exact: true }).waitFor();
+  assert.deepEqual(freshRequests.filter(([,path]) => path.startsWith("/api/v1/runs/")
+    || path === "/api/v1/chaos/execute"), [["GET", "/api/v1/runs/" + postRunIds[0]]]);
+  await second.close();
+  console.log(JSON.stringify({ hindi_delivery: "unknown", second_context_read_only: true, viewport_css_px: 360, tap_target_css_px: action.height, post_attempts: 2,
     get_attempts: 2, durable_result_events: 1, same_run: true, token_persisted: false, delivery: "unknown" }));
 } finally {
   releaseReply?.();

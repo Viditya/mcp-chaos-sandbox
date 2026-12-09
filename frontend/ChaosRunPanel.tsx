@@ -23,7 +23,7 @@ export function getRunIdForInspection(response: Pick<Response, "ok" | "status" |
 
 type Run = {
   run_id: string;
-  execution: "lease_open" | "result_saved" | "needs_reconciliation";
+  execution: "lease_open" | "result_saved" | "needs_reconciliation" | "stop_recorded";
   delivery: "unknown";
   mode: "synthetic";
   events: RunEvent[];
@@ -34,6 +34,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     catch { return { pending: null, unavailable: true }; }
   });
   const [pending, setPending] = useState<RunReference | null>(initial.pending);
+  const [overlapId, setOverlapId] = useState("");
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
@@ -48,6 +49,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     lease_open: "Lease open. This does not confirm a live worker.",
     result_saved: receipt ? "Result saved by server." : "Result save evidence is incomplete. Check this run again.",
     needs_reconciliation: "Interrupted or unconfirmed. Needs reconciliation.",
+    stop_recorded: "Stop recorded by server. No result can be saved for this run.",
   };
 
   function request<T>(path: string, body: object | undefined, consume: (response: Response) => T | Promise<T>) {
@@ -68,15 +70,38 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
       return consume(response);
     });
   }
-  async function inspect(runId: string) {
-    const result: Run = await request("/api/v1/runs/" + runId, undefined, async response => {
+  async function inspect(runId: string, stop = false) {
+    const result: Run = await request("/api/v1/runs/" + runId + (stop ? "/stop" : ""), stop ? {} : undefined, async response => {
       if (!response.ok) throw new Error("Saved run status is unavailable. No new run was started.");
       try { return await response.json(); }
       catch { throw new Error("Unable to read saved run status. Check this run again."); }
     });
     if (!result || result.run_id !== runId || result.mode !== "synthetic" || !Object.prototype.hasOwnProperty.call(labels, result.execution)
       || result.delivery !== "unknown" || !Array.isArray(result.events) || !result.events.every(isRunEvent)) throw new Error("Unexpected run status response.");
+    const stops = result.events.filter(e => e.kind === "stop_recorded").length;
+    if (result.execution === "stop_recorded" ? stops !== 1 || result.events.some(e => e.kind === "result_saved" || e.kind === "execution_deadline_reached") : stops !== 0)
+      throw new Error("Stop evidence is inconsistent. Check this run again.");
     setRun(result);
+  }
+  async function openExisting(runId: string, stop = false) {
+    if (!isRunUuid(runId) || inFlight.current || browserOffline()) return;
+    inFlight.current = true;
+    setBusy(true);
+    setMessage("");
+    setRun(null);
+    setHindiDelivery(false);
+    setDeliveryError(false);
+    setOverlapId(runId);
+    try {
+      await inspect(runId, stop);
+    } catch {
+      setMessage(stop
+        ? "Stop not confirmed. Open this run again to check server status. Nothing retries automatically."
+        : "Could not open this run. Check the run ID and sandbox token. No new run was started.");
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
   }
   async function checkHindiDelivery(runId: string) {
     if (inFlight.current || browserOffline()) return;
@@ -158,12 +183,20 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
       {receipt && !storageWarning && <button type="button"
         disabled={busy || offline || !token.trim()} onClick={() => void act(true)}>Start new fixture</button>}
     </div>
+    <div className="ks-actions ks-run-actions">
+      <label>Existing run ID<input value={overlapId} disabled={busy}
+        onChange={e => setOverlapId(e.target.value)} autoComplete="off" /></label>
+      <button type="button" disabled={busy || offline || !token.trim() || !isRunUuid(overlapId.trim())}
+        onClick={() => void openExisting(overlapId.trim().toLowerCase())}>Open existing run</button>
+      {run?.execution === "lease_open" && <button type="button" disabled={busy || offline || !token.trim()}
+        onClick={() => void openExisting(run.run_id, true)}>Stop synthetic run</button>}
+    </div>
     <p role="status">{initial.unavailable ? "Run references unavailable in this tab. Nothing was submitted." :
       offline ? "Browser reports offline. Reconnect to continue; nothing retries automatically." :
       busy ? "Waiting for server. This does not confirm a live run." : message || (run ? labels[run.execution] : pending ?
         "Saved reference found. Enter the token to check." : "No tracked run in this tab.")}</p>
     {storageWarning && <p role="alert">{storageWarning}</p>}
-    {pending?.runId && <p>Run ID: <code style={{ overflowWrap: "anywhere" }}>{pending.runId}</code></p>}
+    {(run?.run_id || pending?.runId) && <p>Run ID: <code style={{ overflowWrap: "anywhere" }}>{run?.run_id || pending?.runId}</code></p>}
     {run && <>
       <WorkerEvidence evidence={getWorkerEvidence(run.events)} />
       <RunReceipt receipt={receipt} />
@@ -174,6 +207,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
       <ol>{run.events.filter(event => event.kind !== "worker_started" && event.kind !== "worker_returned").map(event => <li key={event.seq}>{event.kind === "claimed" ? "Claim recorded" :
         event.kind === "gate_evaluated" ? "Synthetic request gate evaluated" :
         event.kind === "execution_deadline_reached" ? "Server execution deadline recorded" :
+        event.kind === "stop_recorded" ? "Server stop recorded" :
         event.kind === "result_saved" ? (receipt ? "Result committed" : "Unconfirmed save event") : "Other server event"}
         {" · "}{new Date(event.at * 1000).toLocaleString()}</li>)}</ol>
     </>}
