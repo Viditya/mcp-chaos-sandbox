@@ -462,6 +462,8 @@ uvicorn.run(''', 1)
     with server(tmp_path, env, "pre-stop", root=legacy_root) as (_, origin):
         for name, path in paths.items():
             expected = dict(receipts[name])
+            expected.pop("lane", None)
+            expected.pop("deadline_at", None)
             if name == "stopped":
                 expected["execution"] = "needs_reconciliation"
             status, _, receipt = call(origin, path)

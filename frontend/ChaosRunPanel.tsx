@@ -15,12 +15,12 @@ export function getRunIdForInspection(response: Pick<Response, "ok" | "status" |
 
 type Run = {
   run_id: string;
-  execution: "lease_open" | "result_saved" | "needs_reconciliation" | "stop_recorded";
+  execution: "lease_open" | "result_saved" | "needs_reconciliation" | "stop_recorded" | "expired_before_start";
   delivery: "unknown";
   mode: "synthetic";
   events: RunEvent[];
 };
-const runExecutions = new Set(["lease_open", "result_saved", "needs_reconciliation", "stop_recorded"]);
+const runExecutions = new Set(["lease_open", "result_saved", "needs_reconciliation", "stop_recorded", "expired_before_start"]);
 
 export function parseTrackedRun(input: unknown, expectedId: string): Run {
   const run = input as Partial<Run> | null;
@@ -32,9 +32,13 @@ export function parseTrackedRun(input: unknown, expectedId: string): Run {
   const tracked = run as Run;
   const kinds = tracked.events.map(event => event.kind);
   const deadlines = kinds.filter(kind => kind === "execution_deadline_reached").length;
+  const expiredCount = kinds.filter(kind => kind === "expired_before_start").length;
   const consistent = tracked.execution === "stop_recorded" ? !!getStopReceipt(tracked)
     : tracked.execution === "result_saved" ? !!getSavedReceipt(tracked)
-    : !kinds.includes("stop_recorded") && !kinds.includes("result_saved")
+    : tracked.execution === "expired_before_start"
+      ? expiredCount === 1 && deadlines === 0 && !kinds.includes("stop_recorded") && !kinds.includes("result_saved")
+        && !kinds.includes("gate_evaluated") && !kinds.includes("worker_started")
+    : expiredCount === 0 && !kinds.includes("stop_recorded") && !kinds.includes("result_saved")
       && deadlines <= (tracked.execution === "lease_open" ? 0 : 1);
   if (!consistent) throw new Error("Run evidence is inconsistent. Check this run again.");
   return tracked;
@@ -45,9 +49,19 @@ export function getRunStatusLabel(run: Pick<Run, "execution" | "events">): strin
     ? "Result saved by server." : "Result save evidence is incomplete. Check this run again.";
   if (run.execution === "stop_recorded") return getStopReceipt(run)
     ? "Stop recorded by server. No result can be saved for this run." : "Stop evidence is incomplete. Check this run again.";
+  if (run.execution === "expired_before_start") {
+    const expired = run.events.filter(event => event.kind === "expired_before_start");
+    const invalid = !run.events.every(isRunEvent) || expired.length !== 1
+      || run.events.some(event => event.kind === "result_saved" || event.kind === "stop_recorded"
+        || event.kind === "execution_deadline_reached" || event.kind === "gate_evaluated"
+        || event.kind === "worker_started");
+    return invalid ? "Execution status unconfirmed. Check this run again."
+      : "Run expired before start. No gate or tool execution ran.";
+  }
   const deadlines = run.events.filter(event => event.kind === "execution_deadline_reached");
   const conflicting = !run.events.every(isRunEvent)
-    || run.events.some(event => event.kind === "result_saved" || event.kind === "stop_recorded")
+    || run.events.some(event => event.kind === "result_saved" || event.kind === "stop_recorded"
+      || event.kind === "expired_before_start")
     || deadlines.length > (run.execution === "lease_open" ? 0 : 1);
   if (conflicting) return "Execution status unconfirmed. Check this run again.";
   if (run.execution === "lease_open") return "Lease open at last check. This does not confirm a live worker.";

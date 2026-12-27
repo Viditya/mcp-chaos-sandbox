@@ -355,3 +355,31 @@ test("dashboard rejects terminal evidence that contradicts authenticated run sta
   assert.throws(() => parseTrackedRun(open, "different-run"), /Unexpected run status response/);
   assert.throws(() => parseTrackedRun({ ...open, delivery: "verified" }, id), /Unexpected run status response/);
 });
+
+test("expired_before_start is accepted only without gate, worker, save, deadline, or stop evidence", async () => {
+  const { parseTrackedRun, getRunStatusLabel } = await vite.ssrLoadModule("/ChaosRunPanel.tsx");
+  const id = "33333333-3333-4333-8333-333333333333";
+  const claim = { seq: 1, kind: "claimed", at: 1 };
+  const expired = { seq: 2, kind: "expired_before_start", at: 2 };
+  const base = { run_id: id, execution: "expired_before_start", delivery: "unknown", mode: "synthetic" };
+
+  const valid = parseTrackedRun({ ...base, events: [claim, expired] }, id);
+  assert.match(getRunStatusLabel(valid), /expired before start/i);
+  assert.match(getRunStatusLabel(valid), /No gate or tool execution ran/i);
+
+  for (const events of [
+    [claim],
+    [claim, expired, { seq: 3, kind: "expired_before_start", at: 3 }],
+    [claim, { seq: 2, kind: "gate_evaluated", at: 2 }, { seq: 3, kind: "expired_before_start", at: 3 }],
+    [claim, expired, { seq: 3, kind: "worker_started", at: 3 }],
+    [claim, expired, { seq: 3, kind: "result_saved", at: 3 }],
+    [claim, expired, { seq: 3, kind: "stop_recorded", at: 3 }],
+    [claim, expired, { seq: 3, kind: "execution_deadline_reached", at: 3 }],
+  ]) {
+    assert.throws(() => parseTrackedRun({ ...base, events }, id), /inconsistent/i);
+  }
+  assert.throws(
+    () => parseTrackedRun({ ...base, execution: "lease_open", events: [claim, expired] }, id),
+    /inconsistent/i,
+  );
+});

@@ -384,3 +384,36 @@ run and that its terminal event matches its execution status. A deadline
 can be present only in reconciliation; repeated deadlines, premature
 save events, and incompatible stop or save receipts are not accepted.
 An uncertain read clears the observation and does not replay the run.
+
+### Spec R4 / Gate G5: bounded ingress, pre-start deadlines, and retry-storm guard
+
+`chaos_runs` now carries additive immutable `deadline_at` (optional Unix epoch
+seconds) and `lane` (`interactive | async`, default `interactive`) enforced by
+a SQLite `BEFORE UPDATE OF deadline_at, lane` trigger. Existing databases
+migrate in place via `ALTER TABLE`. Requests omitting `lane` and `deadline_at`
+hash identically to pre-Spec-R4 payloads for replay and rollback parity.
+
+`expired_before_start` is a terminal event/execution state. Before invoking the
+gatekeeper or synthetic worker, `/api/v1/chaos/execute` calls
+`RunLedger.expire_before_start()`; if `now >= deadline_at`, it records
+`expired_before_start`, sets `lease_until=0`, and returns HTTP 504 with
+`X-KALKI-Run-ID` and zero gate/tool execution. Subsequent retries, milestones,
+deadlines, Stop, or saves are fenced closed.
+
+`backend/admission.py` adds a non-queueing `AdmissionController` configured via:
+
+- `KALKI_MAX_IN_FLIGHT` (default `32`): excess concurrent requests fail fast
+  with HTTP `503` and a jittered `Retry-After` header.
+- `KALKI_MAX_RETRIES_PER_KEY` (default `8`) within `KALKI_RETRY_WINDOW_SECONDS`
+  (default `60`): duplicate retries for an open/terminal non-replay run return
+  `409` + `Retry-After` until budget exhaustion, then HTTP `429` +
+  `Retry-After` using exponential backoff with full jitter
+  (`KALKI_RETRY_BACKOFF_BASE_SECONDS=0.25`, `KALKI_RETRY_BACKOFF_MAX_SECONDS=5.0`).
+- `KALKI_MAX_TRACKED_FINGERPRINTS` (default `1024`): bounds retry tracker memory.
+
+Scope boundary: this guards the single-process synthetic Chaos route only. It
+does not implement distributed queueing, cross-process rate limiting, or live
+provider retries. Rollback: additive columns/triggers leave older readers
+compatible with `lane` and `deadline_at` ignored; an `expired_before_start` run
+has `lease_until=0` so legacy code treats it as `needs_reconciliation`.
+
