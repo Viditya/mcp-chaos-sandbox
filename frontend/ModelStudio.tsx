@@ -35,9 +35,20 @@ function pilotSession() {
   return id;
 }
 
-export function ModelStudio() {
+export function ModelStudio({
+  token: sharedToken,
+  onTokenChange,
+}: {
+  token?: string;
+  onTokenChange?: (value: string) => void;
+} = {}) {
   const [pilot, setPilot] = useState<string | null>(null);
-  const [token, setToken] = useState('');
+  const [localToken, setLocalToken] = useState('');
+  const token = sharedToken ?? localToken;
+  const setToken = (value: string) => {
+    if (onTokenChange) onTokenChange(value);
+    else setLocalToken(value);
+  };
   const [prompt, setPrompt] = useState('Explain why idempotency matters in a retry system.');
   const [mode, setMode] = useState<'simulate' | 'live'>('simulate');
   const [route, setRoute] = useState<Route>('auto');
@@ -83,8 +94,12 @@ export function ModelStudio() {
   }
 
   return <main className="ks">
-    <header className="ks-hero"><p className="ks-kicker">KALKI / MCP CHAOS SANDBOX</p>
-      <h1>Model Studio</h1><p>See which model answered, why the others were skipped, and what budget was reserved.</p>
+    <header className="ks-hero ks-hero-compact">
+      <div>
+        <p className="ks-kicker">KALKI / MCP CHAOS SANDBOX</p>
+        <h1>Model Studio</h1>
+        <p>See which model answered, why the others were skipped, and what budget was reserved.</p>
+      </div>
       <div className="ks-path" aria-label="Default routing order">
         {tiers.map(tier => <span key={tier} className={result?.selected === tier ? 'ks-picked' : ''}>{labels[tier]}</span>)}
       </div>
@@ -99,15 +114,26 @@ export function ModelStudio() {
               <label>Mode<select value={mode} onChange={e => {setMode(e.target.value as typeof mode); setRemote(false); setPaid(false);}}><option value="simulate">Simulation (no model calls)</option><option value="live">Live providers</option></select></label>
               <label>Route<select value={route} onChange={e => {setRoute(e.target.value as Route); setPilot(null);}}><option value="auto">Auto (lowest-cost first)</option>{tiers.map(t => <option key={t} value={t}>{labels[t]}</option>)}</select></label>
             </div>
-            {route === 'local' && <label><input type="checkbox" checked={!!pilot}
+            {route === 'local' && <label className="ks-check"><input type="checkbox" checked={!!pilot}
               onChange={e => {setPilot(e.target.checked ? pilotSession() : null); setRemote(false); setPaid(false);}} />
               Join the local-only prompt pilot (use non-sensitive test prompts)</label>}
-            <label>Prompt<textarea maxLength={2048} rows={4} value={prompt} onChange={e => setPrompt(e.target.value)} /></label>
-            {mode === 'simulate' && <fieldset className="ks-options"><legend>Simulate an outage</legend>{tiers.map(t => <label key={t}><input type="checkbox" checked={offline.includes(t)} onChange={e => setOffline(e.target.checked ? [...offline, t] : offline.filter(x => x !== t))} /> {labels[t]}</label>)}</fieldset>}
-            <div className="ks-options">
-              <label><input type="checkbox" checked={remote} disabled={!!pilot} onChange={e => {setRemote(e.target.checked); if (!e.target.checked) setPaid(false);}} /> {mode === 'live' ? 'Allow sending this prompt to a hosted provider' : 'Simulate consent for hosted providers'}</label>
-              <label><input type="checkbox" disabled={!remote} checked={paid} onChange={e => setPaid(e.target.checked)} /> {mode === 'live' ? 'Allow a paid call if budget permits' : 'Simulate consent for a paid call'}</label>
-            </div>
+            <label>Prompt<textarea maxLength={2048} rows={3} value={prompt} onChange={e => setPrompt(e.target.value)} /></label>
+            {mode === 'simulate' ? (
+              <div className="ks-option-grid">
+                <fieldset className="ks-options"><legend>Simulate an outage</legend>{tiers.map(t => <label key={t}><input type="checkbox" checked={offline.includes(t)} onChange={e => setOffline(e.target.checked ? [...offline, t] : offline.filter(x => x !== t))} /> {labels[t]}</label>)}</fieldset>
+                <div className="ks-options">
+                  <p className="ks-options-title">Consent</p>
+                  <label><input type="checkbox" checked={remote} disabled={!!pilot} onChange={e => {setRemote(e.target.checked); if (!e.target.checked) setPaid(false);}} /> Simulate consent for hosted providers</label>
+                  <label><input type="checkbox" disabled={!remote} checked={paid} onChange={e => setPaid(e.target.checked)} /> Simulate consent for a paid call</label>
+                </div>
+              </div>
+            ) : (
+              <div className="ks-options">
+                <p className="ks-options-title">Live consent</p>
+                <label><input type="checkbox" checked={remote} disabled={!!pilot} onChange={e => {setRemote(e.target.checked); if (!e.target.checked) setPaid(false);}} /> Allow sending this prompt to a hosted provider</label>
+                <label><input type="checkbox" disabled={!remote} checked={paid} onChange={e => setPaid(e.target.checked)} /> Allow a paid call if budget permits</label>
+              </div>
+            )}
             <div className="ks-actions"><button type="submit" disabled={!token.trim() || !prompt.trim()}>{mode === 'simulate' ? 'Run simulation' : 'Run live'}</button>
               <button type="button" className="ks-secondary" disabled={!token.trim()} onClick={() => void act(false)}>Check providers &amp; budget</button></div>
           </fieldset>
@@ -117,7 +143,7 @@ export function ModelStudio() {
       <aside className="ks-card" aria-labelledby="ks-budget"><h2 id="ks-budget">Providers &amp; budget</h2>
         {status ? <><ul className="ks-providers">{tiers.map(t => <li key={t}><b>{labels[t]}</b><span>{status.providers[t] || 'Not configured'}</span></li>)}</ul>
           <dl><dt>Rolling 5 hours</dt><dd>{money(status.reserved_5h)} / {money(status.limit_5h)}</dd><dt>Rolling 7 days</dt><dd>{money(status.reserved_7d)} / {money(status.limit_7d)}</dd><dt>Local prompt pilot weight</dt><dd>{status.prompt_canary_percent ?? 0}%</dd><dt>Metadata tracing</dt><dd>{status.observability}</dd></dl>
-          <p className="ks-note">Reserved amounts are for admission control, not a provider bill.</p></> : <p className="ks-note">Enter your sandbox token to check configured models and spending limits. Nothing is sent to a model in simulation mode.</p>}
+          <p className="ks-note">Reserved amounts are for admission control, not a provider bill.</p></> : <p className="ks-empty-hint">Enter your sandbox token to check configured models and spending limits. Nothing is sent to a model in simulation mode.</p>}
       </aside>
     </div>
     {result && <section className="ks-card ks-results" aria-live="polite" aria-labelledby="ks-result">
