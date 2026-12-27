@@ -70,14 +70,28 @@ export function getRunStatusLabel(run: Pick<Run, "execution" | "events">): strin
     : "Lease expired at last check with no recorded deadline. Needs reconciliation; worker health unknown.";
 }
 
-export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
+export function ChaosRunPanel({
+  apiBasePath,
+  token: sharedToken,
+  onTokenChange,
+}: {
+  apiBasePath: string;
+  token?: string;
+  onTokenChange?: (value: string) => void;
+}) {
   const [initial] = useState(() => {
     try { return { pending: loadRunReference(sessionStorage), unavailable: false }; }
     catch { return { pending: null, unavailable: true }; }
   });
   const [pending, setPending] = useState<RunReference | null>(initial.pending);
   const [overlapId, setOverlapId] = useState("");
-  const [token, setToken] = useState("");
+  const [lane, setLane] = useState<"interactive" | "async">("interactive");
+  const [localToken, setLocalToken] = useState("");
+  const token = sharedToken ?? localToken;
+  const setToken = (value: string) => {
+    if (onTokenChange) onTokenChange(value);
+    else setLocalToken(value);
+  };
   const [busy, setBusy] = useState(false);
   const [stopPending, setStopPending] = useState(false);
   const statusRef = useRef<HTMLParagraphElement>(null);
@@ -108,6 +122,14 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
         throw new RunTransportError("interrupted");
       }
       if (response.status === 401 || response.status === 403) throw new Error("Check your sandbox token.");
+      if (response.status === 429 || response.status === 503) {
+        const retryAfter = response.headers.get("Retry-After");
+        const waitHint = retryAfter && /^\d+$/.test(retryAfter) ? ` Wait at least ${retryAfter}s before retrying.` : "";
+        throw new Error(
+          (response.status === 429 ? "Retry budget reached (HTTP 429)." : "Ingress capacity reached (HTTP 503).") +
+          waitHint + " Nothing retries automatically."
+        );
+      }
       return consume(response);
     });
   }
@@ -199,6 +221,7 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
         intent_query: "KALKI dashboard fixed synthetic fixture v1",
         intent_confidence: 1,
         target_sandbox: "chaos-harness",
+        ...(lane === "async" ? { lane } : {}),
       }, getRunIdForInspection);
       if (!runId)
         throw new Error("No run ID confirmed. Use the same request key to check or submit again.");
@@ -220,26 +243,36 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
     }
   }
 
-  return <section aria-labelledby="durable-run-title">
+  return <section className="ks-card" aria-labelledby="durable-run-title">
     <h2 id="durable-run-title">Tracked synthetic run</h2>
-    <p>Runs a fixed fixture through the KALKI backend. No external tools or model calls.</p>
-    <div className="ks-actions ks-run-actions">
-      <label>Run sandbox token<input type="password" autoComplete="off" disabled={busy}
-        value={token} onChange={e => {setToken(e.target.value); setObserved(null); setMessage(""); setHindiDelivery(false); setDeliveryError(false);}} /></label>
-      <button type="button" disabled={!token.trim() || busy || offline || initial.unavailable}
-        onClick={() => void act()}>
-        {pending?.runId ? "Check saved run" : pending ? "Retry same fixture" : "Start tracked fixture"}
-      </button>
-      {receipt && !storageWarning && <button type="button"
-        disabled={busy || offline || !token.trim()} onClick={() => void act(true)}>Start new fixture</button>}
-    </div>
-    <div className="ks-actions ks-run-actions">
-      <label>Existing run ID<input value={overlapId} disabled={busy}
-        onChange={e => setOverlapId(e.target.value)} autoComplete="off" /></label>
-      <button type="button" disabled={busy || offline || !token.trim() || !isRunUuid(overlapId.trim())}
-        onClick={() => void openExisting(overlapId.trim().toLowerCase())}>Open existing run</button>
-      {run?.execution === "lease_open" && <button type="button" disabled={busy || offline || !token.trim()}
-        onClick={() => void openExisting(run.run_id, true)}>Stop synthetic run</button>}
+    <p className="ks-note">Runs a fixed fixture through the KALKI backend. No external tools or model calls.</p>
+    <div className="ks-run-form">
+      <div className="ks-run-row-lane ks-run-actions">
+        <label>Run sandbox token<input type="password" autoComplete="off" disabled={busy}
+          value={token} onChange={e => {setToken(e.target.value); setObserved(null); setMessage(""); setHindiDelivery(false); setDeliveryError(false);}} /></label>
+        <label>Lane<select value={lane} disabled={busy} onChange={e => setLane(e.target.value as "interactive" | "async")}>
+          <option value="interactive">interactive</option>
+          <option value="async">async</option>
+        </select></label>
+        <button type="button" disabled={!token.trim() || busy || offline || initial.unavailable}
+          onClick={() => void act()}>
+          {pending?.runId ? "Check saved run" : pending ? "Retry same fixture" : "Start tracked fixture"}
+        </button>
+      </div>
+      <div className="ks-run-row ks-run-actions">
+        <label>Existing run ID<input value={overlapId} disabled={busy} placeholder="Paste run UUID…"
+          onChange={e => setOverlapId(e.target.value)} autoComplete="off" /></label>
+        <button type="button" className="ks-secondary" disabled={busy || offline || !token.trim() || !isRunUuid(overlapId.trim())}
+          onClick={() => void openExisting(overlapId.trim().toLowerCase())}>Open existing run</button>
+      </div>
+      {((receipt && !storageWarning) || run?.execution === "lease_open") && (
+        <div className="ks-actions ks-run-actions">
+          {receipt && !storageWarning && <button type="button"
+            disabled={busy || offline || !token.trim()} onClick={() => void act(true)}>Start new fixture</button>}
+          {run?.execution === "lease_open" && <button type="button" className="ks-secondary" disabled={busy || offline || !token.trim()}
+            onClick={() => void openExisting(run.run_id, true)}>Stop synthetic run</button>}
+        </div>
+      )}
     </div>
     <p ref={statusRef} role="status" aria-live="polite" aria-atomic="true" tabIndex={-1}>
       {offline ? "Browser reports offline. Reconnect to continue; nothing retries automatically." :
@@ -249,21 +282,24 @@ export function ChaosRunPanel({ apiBasePath }: { apiBasePath: string }) {
           "Saved reference found. Enter the token to check." : initial.unavailable ?
           "Saved references unavailable in this tab. You can still open an existing run by ID." : "No tracked run in this tab.")}
     </p>
-    {storageWarning && <p role="alert">{storageWarning}</p>}
-    {(run?.run_id || pending?.runId) && <p>Run ID: <code style={{ overflowWrap: "anywhere" }}>{run?.run_id || pending?.runId}</code></p>}
-    {run && <>
+    {storageWarning && <p role="alert" className="ks-error">{storageWarning}</p>}
+    {(run?.run_id || pending?.runId) && <div className="ks-run-meta"><span>Run ID:</span><code>{run?.run_id || pending?.runId}</code></div>}
+    {run && <div className="ks-stack" style={{ marginTop: 12 }}>
       <WorkerEvidence evidence={getWorkerEvidence(run.events)} />
       <RunReceipt receipt={receipt} stopReceipt={stopReceipt} />
-      <button lang="hi" type="button" disabled={busy || offline || !token.trim()}
-        onClick={() => void checkHindiDelivery(run.run_id)}>डिलीवरी की स्थिति देखें</button>
+      <div className="ks-actions">
+        <button lang="hi" type="button" className="ks-secondary" disabled={busy || offline || !token.trim()}
+          onClick={() => void checkHindiDelivery(run.run_id)}>डिलीवरी की स्थिति देखें</button>
+      </div>
       {hindiDelivery && <p lang="hi" aria-live="polite">तारीख: अज्ञात। इस टेस्ट रन में बाहरी डिलीवरी की रसीद नहीं है।</p>}
-      {deliveryError && <p lang="hi" role="alert">डिलीवरी की स्थिति नहीं पढ़ सके। फिर से जाँचें।</p>}
+      {deliveryError && <p lang="hi" role="alert" className="ks-error">डिलीवरी की स्थिति नहीं पढ़ सके। फिर से जाँचें।</p>}
       <ol>{run.events.filter(event => event.kind !== "worker_started" && event.kind !== "worker_returned").map(event => <li key={event.seq}>{event.kind === "claimed" ? "Claim recorded" :
         event.kind === "gate_evaluated" ? "Synthetic request gate evaluated" :
         event.kind === "execution_deadline_reached" ? "Server execution deadline recorded" :
+        event.kind === "expired_before_start" ? "Expired before start (no execution)" :
         event.kind === "stop_recorded" ? "Server stop recorded" :
         event.kind === "result_saved" ? (receipt ? "Result committed" : "Unconfirmed save event") : "Other server event"}
         {" · "}{new Date(event.at * 1000).toLocaleString()}</li>)}</ol>
-    </>}
+    </div>}
   </section>;
 }
