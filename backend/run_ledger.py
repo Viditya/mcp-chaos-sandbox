@@ -14,6 +14,11 @@ OP = "chaos_execute"
 LEASE_SECONDS = 30
 
 
+class RunLane(str, Enum):
+    INTERACTIVE = "interactive"
+    ASYNC = "async"
+
+
 class WorkerEvent(str, Enum):
     STARTED = "worker_started"
     RETURNED = "worker_returned"
@@ -26,6 +31,21 @@ class Claim:
     result: dict[str, Any] | None = None
 
 
+TERMINAL_EVENTS = (
+    "execution_deadline_reached",
+    "stop_recorded",
+    "expired_before_start",
+)
+
+
+def _normalize_lane(lane: RunLane | str) -> str:
+    if isinstance(lane, RunLane):
+        return lane.value
+    if isinstance(lane, str) and lane in {RunLane.INTERACTIVE.value, RunLane.ASYNC.value}:
+        return lane
+    raise ValueError("lane must be 'interactive' or 'async'.")
+
+
 class RunLedger:
     """Reuse the pre-existing replay record and commit its run evidence atomically."""
 
@@ -35,7 +55,9 @@ class RunLedger:
             db.executescript("""
               CREATE TABLE IF NOT EXISTS chaos_runs (
                 run_id TEXT PRIMARY KEY, request_key TEXT NOT NULL UNIQUE,
-                lease_until REAL NOT NULL
+                lease_until REAL NOT NULL,
+                deadline_at REAL,
+                lane TEXT NOT NULL DEFAULT 'interactive' CHECK (lane IN ('interactive', 'async'))
               );
               CREATE TABLE IF NOT EXISTS chaos_run_events (
                 seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -44,6 +66,21 @@ class RunLedger:
                 UNIQUE(run_id,kind)
               );
             """)
+            cols = {row["name"] for row in db.execute("PRAGMA table_info(chaos_runs)")}
+            if "deadline_at" not in cols:
+                db.execute("ALTER TABLE chaos_runs ADD COLUMN deadline_at REAL")
+            if "lane" not in cols:
+                db.execute(
+                    "ALTER TABLE chaos_runs ADD COLUMN lane TEXT NOT NULL DEFAULT 'interactive' "
+                    "CHECK (lane IN ('interactive', 'async'))"
+                )
+            db.execute("""
+              CREATE TRIGGER IF NOT EXISTS chaos_runs_immutable_metadata
+              BEFORE UPDATE OF deadline_at, lane ON chaos_runs
+              BEGIN
+                SELECT RAISE(ABORT, 'deadline_at and lane are immutable');
+              END
+            """)
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.path, timeout=2)
@@ -51,7 +88,15 @@ class RunLedger:
         conn.execute("PRAGMA foreign_keys=ON")
         return conn
 
-    def claim(self, key: str, fingerprint: str) -> Claim:
+    def claim(
+        self,
+        key: str,
+        fingerprint: str,
+        *,
+        lane: RunLane | str = RunLane.INTERACTIVE,
+        deadline_at: float | None = None,
+    ) -> Claim:
+        normalized_lane = _normalize_lane(lane)
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             now = self.clock()
@@ -60,7 +105,9 @@ class RunLedger:
                      EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id
                              AND e.kind='execution_deadline_reached') AS deadline_reached,
                      EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id
-                             AND e.kind='stop_recorded') AS stop_recorded
+                             AND e.kind='stop_recorded') AS stop_recorded,
+                     EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id
+                             AND e.kind='expired_before_start') AS expired_before_start
               FROM idempotency_records i LEFT JOIN chaos_runs r ON r.request_key=i.idempotency_key
               WHERE i.operation=? AND i.idempotency_key=?
             """, (OP, key)).fetchone()
@@ -70,17 +117,50 @@ class RunLedger:
                 rid = existing["run_id"]
                 if existing["status"] == "completed":
                     return Claim("replay", rid, json.loads(existing["response_json"]))
+                if existing["expired_before_start"]:
+                    return Claim("expired_before_start", rid)
                 if existing["stop_recorded"]:
                     return Claim("stop_recorded", rid)
                 if rid is None or existing["deadline_reached"] or existing["lease_until"] <= now:
                     return Claim("needs_reconciliation", rid)
                 return Claim("lease_open", rid)
             rid = str(uuid4())
-            db.execute("INSERT INTO idempotency_records (operation,idempotency_key,request_hash,response_json,status,created_at) VALUES (?,?,?,?,?,?)",
-                       (OP, key, fingerprint, "{}", "processing", now))
-            db.execute("INSERT INTO chaos_runs VALUES (?,?,?)", (rid, key, now + LEASE_SECONDS))
+            effective_deadline = now + LEASE_SECONDS if deadline_at is None else float(deadline_at)
+            db.execute(
+                "INSERT INTO idempotency_records "
+                "(operation,idempotency_key,request_hash,response_json,status,created_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (OP, key, fingerprint, "{}", "processing", now),
+            )
+            db.execute(
+                "INSERT INTO chaos_runs (run_id,request_key,lease_until,deadline_at,lane) "
+                "VALUES (?,?,?,?,?)",
+                (rid, key, now + LEASE_SECONDS, effective_deadline, normalized_lane),
+            )
             db.execute("INSERT INTO chaos_run_events (run_id,kind,at) VALUES (?,?,?)", (rid, "claimed", now))
             return Claim("claimed", rid)
+
+    def expire_before_start(self, key: str, run_id: str) -> bool:
+        """Short-circuit a claimed run whose deadline_at passed before execution started."""
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            now = self.clock()
+            inserted = db.execute("""
+              INSERT INTO chaos_run_events (run_id,kind,at)
+              SELECT r.run_id,'expired_before_start',? FROM chaos_runs r
+              JOIN idempotency_records i ON i.idempotency_key=r.request_key AND i.operation=?
+              WHERE r.run_id=? AND r.request_key=? AND i.status='processing'
+                AND r.deadline_at IS NOT NULL AND r.deadline_at <= ?
+                AND NOT EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id
+                                AND e.kind IN ('gate_evaluated','worker_started','result_saved',
+                                               'execution_deadline_reached','stop_recorded',
+                                               'expired_before_start'))
+              ON CONFLICT(run_id,kind) DO NOTHING
+            """, (now, OP, run_id, key, now)).rowcount
+            if inserted != 1:
+                return False
+            db.execute("UPDATE chaos_runs SET lease_until=0 WHERE run_id=?", (run_id,))
+            return True
 
     def record_gate_evaluated(self, key: str, run_id: str) -> bool:
         return self._record_milestone(key, run_id, "gate_evaluated", "claimed")
@@ -106,7 +186,7 @@ class RunLedger:
               WHERE r.run_id=? AND r.request_key=? AND r.lease_until>? AND i.status='processing'
                 AND EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id AND e.kind=?)
                 AND NOT EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id
-                                AND e.kind IN ('execution_deadline_reached','stop_recorded'))
+                                AND e.kind IN ('execution_deadline_reached','stop_recorded','expired_before_start'))
               ON CONFLICT(run_id,kind) DO NOTHING
             """, (kind, now, OP, run_id, key, now, predecessor)).rowcount
             return inserted == 1
@@ -123,7 +203,7 @@ class RunLedger:
               WHERE r.run_id=? AND r.request_key=? AND i.status='processing'
                 AND EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id AND e.kind='gate_evaluated')
                 AND NOT EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id
-                                AND e.kind='stop_recorded')
+                                AND e.kind IN ('stop_recorded','expired_before_start'))
               ON CONFLICT(run_id,kind) DO NOTHING
             """, (now, OP, run_id, key)).rowcount
             if inserted != 1:
@@ -140,7 +220,7 @@ class RunLedger:
               WHERE operation=? AND idempotency_key=? AND status='processing'
                 AND EXISTS (SELECT 1 FROM chaos_runs r WHERE r.run_id=? AND r.request_key=? AND r.lease_until>?
                             AND NOT EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id
-                                            AND e.kind IN ('execution_deadline_reached','stop_recorded')))
+                                            AND e.kind IN ('execution_deadline_reached','stop_recorded','expired_before_start')))
             """, (json.dumps(result), OP, key, run_id, key, now)).rowcount
             if updated != 1:
                 return False
@@ -158,7 +238,7 @@ class RunLedger:
                 ON i.idempotency_key=r.request_key AND i.operation=?
               WHERE r.run_id=? AND r.lease_until>? AND i.status='processing'
                 AND NOT EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id
-                                AND e.kind IN ('execution_deadline_reached','stop_recorded'))
+                                AND e.kind IN ('execution_deadline_reached','stop_recorded','expired_before_start'))
               ON CONFLICT(run_id,kind) DO NOTHING
             """, (now, OP, run_id, now)).rowcount
             if inserted:
@@ -168,11 +248,13 @@ class RunLedger:
         with closing(self._connect()) as db, db:
             db.execute("BEGIN")
             row = db.execute("""
-              SELECT r.lease_until,i.status,
+              SELECT r.lease_until,r.deadline_at,r.lane,i.status,
                      EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id
                              AND e.kind='execution_deadline_reached') AS deadline_reached,
                      EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id
-                             AND e.kind='stop_recorded') AS stop_recorded
+                             AND e.kind='stop_recorded') AS stop_recorded,
+                     EXISTS (SELECT 1 FROM chaos_run_events e WHERE e.run_id=r.run_id
+                             AND e.kind='expired_before_start') AS expired_before_start
               FROM chaos_runs r JOIN idempotency_records i
                 ON i.idempotency_key=r.request_key AND i.operation=?
               WHERE r.run_id=?
@@ -185,7 +267,10 @@ class RunLedger:
             )
             if row["stop_recorded"] and row["status"] != "completed":
                 execution = "stop_recorded"
+            if row["expired_before_start"] and row["status"] != "completed":
+                execution = "expired_before_start"
             events = db.execute("SELECT seq,kind,at FROM chaos_run_events WHERE run_id=? ORDER BY seq", (run_id,))
             return {"run_id": run_id, "execution": execution, "delivery": "unknown",
-                    "lease_until": row["lease_until"], "events": [dict(e) for e in events],
+                    "lease_until": row["lease_until"], "deadline_at": row["deadline_at"],
+                    "lane": row["lane"], "events": [dict(e) for e in events],
                     "mode": "synthetic"}

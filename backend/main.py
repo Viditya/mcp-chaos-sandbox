@@ -1,4 +1,4 @@
-﻿"""
+"""
 main.py — FastAPI HTTP application with runtime lifespan, bearer-token security gateway,
 SSE Telemetry Stream, and Stage-Level Aggregator Ground-Truth Verification.
 """
@@ -48,6 +48,7 @@ try:  # Supports both ``uvicorn backend.main:app`` and tests importing from back
     from .private_chat_api import router as private_chat_router
     from .model_studio import Studio, router as model_studio_router
     from .run_ledger import RunLedger, WorkerEvent
+    from .admission import AdmissionController
     from .delivery_answer import DeliveryField, Language, ShipmentEvidence, render_delivery_answer
 except ImportError:  # pragma: no cover - exercised by the legacy direct-module test layout.
     from auth import configured_bearer_token, require_bearer_token
@@ -68,6 +69,7 @@ except ImportError:  # pragma: no cover - exercised by the legacy direct-module 
     from private_chat_api import router as private_chat_router
     from model_studio import Studio, router as model_studio_router
     from run_ledger import RunLedger, WorkerEvent
+    from admission import AdmissionController
     from delivery_answer import DeliveryField, Language, ShipmentEvidence, render_delivery_answer
 
 
@@ -238,6 +240,25 @@ async def register_mcp_tool(
 SYNTHETIC_DEADLINE_SECONDS = 5.0
 
 
+def _admission_controller() -> AdmissionController:
+    controller = getattr(app.state, "admission_controller", None)
+    if controller is None:
+        controller = AdmissionController.from_env()
+        app.state.admission_controller = controller
+    return controller
+
+
+def _canonical_request_hash(request: SandboxTaskRequest) -> str:
+    payload = request.model_dump(mode="json")
+    if payload.get("deadline_at") is None:
+        payload.pop("deadline_at", None)
+    # Keep default-omitted lane hash identical to pre-Spec-R4 builds for replay/rollback parity.
+    if "lane" not in request.model_fields_set and payload.get("lane") == "interactive":
+        payload.pop("lane", None)
+    canonical_request = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical_request.encode()).hexdigest()
+
+
 def _run_ledger() -> RunLedger:
     memory = _memory_db()
     ledger = getattr(app.state, "run_ledger", None)
@@ -285,144 +306,182 @@ async def execute_sandbox_task(
     _token: str = Depends(require_bearer_token),
 ) -> TelemetryEvent:
     """Execute one simulated tool call and record verifiable run status."""
-    canonical_request = json.dumps(request.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
-    request_hash = hashlib.sha256(canonical_request.encode()).hexdigest()
-    ledger = _run_ledger()
-    claim = ledger.claim(request.idempotency_key, request_hash)
-    headers = {"Cache-Control": "no-store"}
-    if claim.run_id is not None:
-        headers["X-KALKI-Run-ID"] = claim.run_id
-    if claim.status == "conflict":
-        raise HTTPException(status_code=409, detail="Idempotency key was already used with a different request body.", headers=headers)
-    if claim.status == "stop_recorded":
-        raise HTTPException(status_code=409, detail="Stop recorded; this execution will not replay.", headers=headers)
-    if claim.status == "needs_reconciliation":
-        raise HTTPException(status_code=409, detail="Previous execution is incomplete and needs reconciliation.", headers=headers)
-    if claim.status == "lease_open":
-        raise HTTPException(status_code=409, detail="Previous execution lease is still open.", headers=headers)
-    response.headers.update(headers)
-    if claim.status == "replay":
-        return TelemetryEvent.model_validate(claim.result)
+    admission = _admission_controller()
+    acquired, retry_after = admission.try_acquire()
+    if not acquired:
+        raise HTTPException(
+            status_code=503,
+            detail="Ingress capacity reached; retry after backoff.",
+            headers={"Cache-Control": "no-store", "Retry-After": str(retry_after)},
+        )
+    try:
+        request_hash = _canonical_request_hash(request)
+        ledger = _run_ledger()
+        claim = ledger.claim(
+            request.idempotency_key,
+            request_hash,
+            lane=request.lane,
+            deadline_at=request.deadline_at,
+        )
+        headers = {"Cache-Control": "no-store"}
+        if claim.run_id is not None:
+            headers["X-KALKI-Run-ID"] = claim.run_id
+        if claim.status == "conflict":
+            raise HTTPException(
+                status_code=409,
+                detail="Idempotency key was already used with a different request body.",
+                headers=headers,
+            )
+        if claim.status in {"stop_recorded", "expired_before_start", "needs_reconciliation", "lease_open"}:
+            retry = admission.record_duplicate_retry(request_hash)
+            headers["Retry-After"] = str(retry.retry_after_seconds)
+            if not retry.allowed:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Retry budget exceeded for this request; wait before checking status.",
+                    headers=headers,
+                )
+            if claim.status == "stop_recorded":
+                raise HTTPException(status_code=409, detail="Stop recorded; this execution will not replay.", headers=headers)
+            if claim.status == "expired_before_start":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Run expired before start; this execution will not replay.",
+                    headers=headers,
+                )
+            if claim.status == "needs_reconciliation":
+                raise HTTPException(
+                    status_code=409,
+                    detail="Previous execution is incomplete and needs reconciliation.",
+                    headers=headers,
+                )
+            raise HTTPException(status_code=409, detail="Previous execution lease is still open.", headers=headers)
+        response.headers.update(headers)
+        if claim.status == "replay":
+            return TelemetryEvent.model_validate(claim.result)
 
-    assert claim.run_id is not None
+        assert claim.run_id is not None
 
-    def finish(result: TelemetryEvent) -> TelemetryEvent:
-        if not ledger.complete(request.idempotency_key, claim.run_id, result.model_dump(mode="json")):
-            raise HTTPException(status_code=409, detail="Execution cannot commit; check the current run status.", headers=headers)
-        return result
+        if ledger.expire_before_start(request.idempotency_key, claim.run_id):
+            raise HTTPException(
+                status_code=504,
+                detail="Run expired before start; no gate or tool execution ran.",
+                headers=headers,
+            )
 
-    action, reason = gatekeeper.evaluate(request)
-    if not ledger.record_gate_evaluated(request.idempotency_key, claim.run_id):
-        raise HTTPException(status_code=409, detail="Active execution lease could not be confirmed.", headers=headers)
-    config = request.chaos_config or ChaosConfig(experiment_id="default-clean")
+        def finish(result: TelemetryEvent) -> TelemetryEvent:
+            if not ledger.complete(request.idempotency_key, claim.run_id, result.model_dump(mode="json")):
+                raise HTTPException(status_code=409, detail="Execution cannot commit; check the current run status.", headers=headers)
+            return result
 
+        action, reason = gatekeeper.evaluate(request)
+        if not ledger.record_gate_evaluated(request.idempotency_key, claim.run_id):
+            raise HTTPException(status_code=409, detail="Active execution lease could not be confirmed.", headers=headers)
+        config = request.chaos_config or ChaosConfig(experiment_id="default-clean")
 
-    if action != "proceed":
+        if action != "proceed":
+            calls, fires = get_task_chaos_counters()
+            result = TelemetryEvent(
+                session_id=request.session_id,
+                call_counter=calls,
+                fire_counter=fires,
+                fault_injected=False,
+                fault_category=config.fault_category,
+                strategy=config.strategy,
+                http_status=200,
+                finish_reason="fallback_routed",
+                token_utilization_ratio=0.05,
+                gatekeeper_action=action,  # type: ignore[arg-type]
+                recovered=True,
+                detail=reason,
+            )
+            return finish(result)
+
+        reset_task_chaos_state(config)
+
+        async def simulated_llm_tool_call() -> Dict[str, Any]:
+            def record(phase: WorkerEvent) -> None:
+                if not ledger.record_worker_event(request.idempotency_key, claim.run_id, phase):
+                    raise HTTPException(status_code=409, detail="Active worker milestone could not be recorded.",
+                                        headers=headers)
+
+            record(WorkerEvent.STARTED)
+            output = {
+                "choices": [
+                    {
+                        "message": {
+                            "role": "assistant",
+                            "content": f"Executed deterministic tool for query: {request.intent_query}",
+                            "tool_calls": [
+                                {
+                                    "function": {
+                                        "name": "run_sandbox_diagnostic",
+                                        "arguments": '{"target": "mcp-core", "timeout_sec": 30}',
+                                    }
+                                }
+                            ],
+                        },
+                        "finish_reason": "tool_calls",
+                    }
+                ],
+                "value": 42.0,
+            }
+            record(WorkerEvent.RETURNED)
+            return output
+
+        # Keep the harness in this task so its ContextVar counters remain observable.
+        loop = asyncio.get_running_loop()
+        deadline_at = loop.time() + SYNTHETIC_DEADLINE_SECONDS
+        deadline = asyncio.timeout_at(deadline_at)
+        try:
+            async with deadline:
+                status_code, payload, token_ratio, fault_fired = await execute_with_chaos_harness(
+                    simulated_llm_tool_call
+                )
+        except TimeoutError:
+            if not deadline.expired():
+                raise
+        if deadline.expired() or loop.time() >= deadline_at:
+            if not ledger.record_deadline(request.idempotency_key, claim.run_id):
+                raise HTTPException(status_code=409, detail="Execution deadline could not be recorded. Check run status.",
+                                    headers=headers)
+            raise HTTPException(status_code=504, detail="Synthetic execution deadline reached; no result committed.",
+                                headers=headers)
         calls, fires = get_task_chaos_counters()
+        choice = payload.get("choices", [{}])[0]
+        finish_reason = choice.get("finish_reason", "stop")
+
+        # Detect fault & update System-1 loop breaker state
+        if status_code >= 500 or finish_reason == "length" or "MALFORMED" in str(choice):
+            circuit = gatekeeper.record_Failure(request.session_id)
+            recovered = not circuit.halted
+            detail_msg = (
+                f"Fault ({config.fault_category.value}) detected; self-correction scheduled."
+                if recovered
+                else circuit.fallback_reason
+            )
+        else:
+            gatekeeper.record_success(request.session_id)
+            recovered = True
+            detail_msg = "Clean execution completed."
+
         result = TelemetryEvent(
             session_id=request.session_id,
             call_counter=calls,
             fire_counter=fires,
-            fault_injected=False,
+            fault_injected=fault_fired,
             fault_category=config.fault_category,
             strategy=config.strategy,
-            http_status=200,
-            finish_reason="fallback_routed",
-            token_utilization_ratio=0.05,
-            gatekeeper_action=action,  # type: ignore[arg-type]
-            recovered=True,
-            detail=reason,
+            http_status=status_code,
+            finish_reason=finish_reason,
+            token_utilization_ratio=token_ratio,
+            gatekeeper_action="proceed",
+            recovered=recovered,
+            detail=detail_msg,
         )
         return finish(result)
-
-
-    reset_task_chaos_state(config)
-
-
-    async def simulated_llm_tool_call() -> Dict[str, Any]:
-        def record(phase: WorkerEvent) -> None:
-            if not ledger.record_worker_event(request.idempotency_key, claim.run_id, phase):
-                raise HTTPException(status_code=409, detail="Active worker milestone could not be recorded.",
-                                    headers=headers)
-
-        record(WorkerEvent.STARTED)
-        output = {
-            "choices": [
-                {
-                    "message": {
-                        "role": "assistant",
-                        "content": f"Executed deterministic tool for query: {request.intent_query}",
-                        "tool_calls": [
-                            {
-                                "function": {
-                                    "name": "run_sandbox_diagnostic",
-                                    "arguments": '{"target": "mcp-core", "timeout_sec": 30}',
-                                }
-                            }
-                        ],
-                    },
-                    "finish_reason": "tool_calls",
-                }
-            ],
-            "value": 42.0,
-        }
-        record(WorkerEvent.RETURNED)
-        return output
-
-
-    # Keep the harness in this task so its ContextVar counters remain observable.
-    loop = asyncio.get_running_loop()
-    deadline_at = loop.time() + SYNTHETIC_DEADLINE_SECONDS
-    deadline = asyncio.timeout_at(deadline_at)
-    try:
-        async with deadline:
-            status_code, payload, token_ratio, fault_fired = await execute_with_chaos_harness(
-                simulated_llm_tool_call
-            )
-    except TimeoutError:
-        if not deadline.expired():
-            raise
-    if deadline.expired() or loop.time() >= deadline_at:
-        if not ledger.record_deadline(request.idempotency_key, claim.run_id):
-            raise HTTPException(status_code=409, detail="Execution deadline could not be recorded. Check run status.",
-                                headers=headers)
-        raise HTTPException(status_code=504, detail="Synthetic execution deadline reached; no result committed.",
-                            headers=headers)
-    calls, fires = get_task_chaos_counters()
-    choice = payload.get("choices", [{}])[0]
-    finish_reason = choice.get("finish_reason", "stop")
-
-
-    # Detect fault & update System-1 loop breaker state
-    if status_code >= 500 or finish_reason == "length" or "MALFORMED" in str(choice):
-        circuit = gatekeeper.record_Failure(request.session_id)
-        recovered = not circuit.halted
-        detail_msg = (
-            f"Fault ({config.fault_category.value}) detected; self-correction scheduled."
-            if recovered
-            else circuit.fallback_reason
-        )
-    else:
-        gatekeeper.record_success(request.session_id)
-        recovered = True
-        detail_msg = "Clean execution completed."
-
-
-    result = TelemetryEvent(
-        session_id=request.session_id,
-        call_counter=calls,
-        fire_counter=fires,
-        fault_injected=fault_fired,
-        fault_category=config.fault_category,
-        strategy=config.strategy,
-        http_status=status_code,
-        finish_reason=finish_reason,
-        token_utilization_ratio=token_ratio,
-        gatekeeper_action="proceed",
-        recovered=recovered,
-        detail=detail_msg,
-    )
-    return finish(result)
+    finally:
+        admission.release()
 
 
 

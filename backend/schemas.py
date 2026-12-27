@@ -1,4 +1,4 @@
-﻿"""
+"""
 schemas.py — Domain DTOs, Bounded MCP Input/Output Contracts, and MCP-38 Security Validators.
 Design Pattern: Schema-First Contract Pattern + Pre-Registration Security Validator.
 """
@@ -83,6 +83,8 @@ class SandboxTaskRequest(BaseModel):
     intent_confidence: Annotated[float, Field(ge=0.0, le=1.0)]
     target_sandbox: Literal["mcp-core", "chaos-harness", "mcp-chaos-prod"] = "mcp-core"
     chaos_config: Optional[ChaosConfig] = None
+    lane: Literal["interactive", "async"] = "interactive"
+    deadline_at: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
 
 
 
