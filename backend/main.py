@@ -8,8 +8,10 @@ import asyncio
 from contextlib import asynccontextmanager, closing
 import hashlib
 import json
+import math
 import os
 import sqlite3
+import time
 from pathlib import Path
 from typing import AsyncGenerator, Dict, Any, List
 from uuid import UUID
@@ -86,6 +88,7 @@ async def runtime_lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         "KALKI_MEMORY_DB", str(Path(__file__).resolve().parent.parent / "data" / "kalki_memory.db")
     )
     app.state.memory_sqlite = SQLiteMemory(database_path)
+    app.state.run_ledger = RunLedger(database_path)
     app.state.model_studio = Studio(database_path)
     app.state.knowledge_index = LocalKnowledgeIndex(database_path)
     app.state.memory_graph = None
@@ -157,6 +160,7 @@ def _memory_db() -> SQLiteMemory:
 
 @app.get("/health")
 async def health_check() -> Dict[str, Any]:
+    sqlite_ready = getattr(app.state, "memory_sqlite", None) is not None
     return {
         "status": "healthy",
         # Compatibility field: the HTTP worker has no negotiated MCP session.
@@ -165,8 +169,8 @@ async def health_check() -> Dict[str, Any]:
         "sandbox_mode": os.getenv("SANDBOX_MODE", "docker-cloud-microvm"),
         "environment": os.getenv("SANDBOX_ENV", "development"),
         "memory_os": {
-            "pinned_state": hasattr(app.state, "memory_sqlite"),
-            "rolling_summary": hasattr(app.state, "memory_sqlite"),
+            "pinned_state": sqlite_ready,
+            "rolling_summary": sqlite_ready,
             "graph_vector": getattr(app.state, "memory_graph", None) is not None,
         },
     }
@@ -181,7 +185,7 @@ def readiness_check(request: Request) -> JSONResponse:
     memory = getattr(state, "memory_sqlite", None)
     local_initialized = all(
         getattr(state, dependency, None) is not None
-        for dependency in ("memory_sqlite", "model_studio", "knowledge_index")
+        for dependency in ("memory_sqlite", "run_ledger", "model_studio", "knowledge_index")
     )
     sqlite_status = "not_initialized"
     if local_initialized and memory is not None:
@@ -192,8 +196,13 @@ def readiness_check(request: Request) -> JSONResponse:
                 for stmt in (
                     "SELECT 1 FROM pinned_memory LIMIT 0",
                     "SELECT 1 FROM rolling_summaries LIMIT 0",
+                    "SELECT 1 FROM idempotency_records LIMIT 0",
+                    "SELECT 1 FROM chaos_runs LIMIT 0",
+                    "SELECT 1 FROM chaos_run_options LIMIT 0",
+                    "SELECT 1 FROM chaos_run_events LIMIT 0",
                     "SELECT 1 FROM model_studio_budget LIMIT 0",
                     "SELECT 1 FROM indexed_documents LIMIT 0",
+                    "SELECT 1 FROM indexed_documents_fts LIMIT 0",
                 ):
                     db.execute(stmt)
             sqlite_status = "ok"
@@ -252,8 +261,8 @@ def _canonical_request_hash(request: SandboxTaskRequest) -> str:
     payload = request.model_dump(mode="json")
     if payload.get("deadline_at") is None:
         payload.pop("deadline_at", None)
-    # Keep default-omitted lane hash identical to pre-Spec-R4 builds for replay/rollback parity.
-    if "lane" not in request.model_fields_set and payload.get("lane") == "interactive":
+    # Keep default interactive lane hash identical whether omitted or explicitly supplied.
+    if payload.get("lane") == "interactive":
         payload.pop("lane", None)
     canonical_request = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(canonical_request.encode()).hexdigest()
@@ -332,10 +341,16 @@ async def execute_sandbox_task(
                 detail="Idempotency key was already used with a different request body.",
                 headers=headers,
             )
+        if claim.status == "expired_before_start" and claim.just_expired:
+            raise HTTPException(
+                status_code=504,
+                detail="Run expired before start; no gate or tool execution ran.",
+                headers=headers,
+            )
         if claim.status in {"stop_recorded", "expired_before_start", "needs_reconciliation", "lease_open"}:
             retry = admission.record_duplicate_retry(request_hash)
-            headers["Retry-After"] = str(retry.retry_after_seconds)
             if not retry.allowed:
+                headers["Retry-After"] = str(retry.retry_after_seconds)
                 raise HTTPException(
                     status_code=429,
                     detail="Retry budget exceeded for this request; wait before checking status.",
@@ -355,6 +370,7 @@ async def execute_sandbox_task(
                     detail="Previous execution is incomplete and needs reconciliation.",
                     headers=headers,
                 )
+            headers["Retry-After"] = str(retry.retry_after_seconds)
             raise HTTPException(status_code=409, detail="Previous execution lease is still open.", headers=headers)
         response.headers.update(headers)
         if claim.status == "replay":
@@ -431,7 +447,10 @@ async def execute_sandbox_task(
 
         # Keep the harness in this task so its ContextVar counters remain observable.
         loop = asyncio.get_running_loop()
-        deadline_at = loop.time() + SYNTHETIC_DEADLINE_SECONDS
+        remaining = SYNTHETIC_DEADLINE_SECONDS
+        if request.deadline_at is not None:
+            remaining = min(remaining, max(0.0, request.deadline_at - time.time()))
+        deadline_at = loop.time() + remaining
         deadline = asyncio.timeout_at(deadline_at)
         try:
             async with deadline:
@@ -504,6 +523,11 @@ async def verify_aggregator_stage(
             detail="Run discarded from chaos pass@1 metrics: fault trigger condition never fired.",
         )
 
+    if not math.isfinite(aggregator_reported_sum) or any(not math.isfinite(x) for x in worker_outputs):
+        raise HTTPException(
+            status_code=422,
+            detail="worker_outputs and aggregator_reported_sum must be finite numbers.",
+        )
 
     ground_truth = round(sum(worker_outputs), 6)
     passed = abs(ground_truth - aggregator_reported_sum) < 1e-4

@@ -6,16 +6,24 @@ type Evidence =
   | { kind: "returned"; started: RunEvent; returned: RunEvent };
 
 const known = new Set(["claimed", "gate_evaluated", "worker_started", "worker_returned", "result_saved"]);
+const terminalKinds = new Set(["execution_deadline_reached", "stop_recorded", "expired_before_start"]);
 const workerPrefix = ["claimed", "gate_evaluated", "worker_started", "worker_returned"];
 
 // The status endpoint returns an already ordered run history. Never sort,
 // repair, or fill missing milestones using the execution or lease state.
 export function getWorkerEvidence(events: readonly unknown[]): Evidence {
   let previousSeq = 0;
+  let terminalSeq: number | null = null;
+  let expiredBeforeStart = false;
   const milestones = new Map<string, RunEvent>();
   for (const event of events) {
     if (!isRunEvent(event) || event.seq <= previousSeq) return { kind: "invalid" };
     previousSeq = event.seq;
+    if (terminalKinds.has(event.kind)) {
+      if (terminalSeq === null) terminalSeq = event.seq;
+      if (event.kind === "expired_before_start") expiredBeforeStart = true;
+      continue;
+    }
     if (!known.has(event.kind)) continue;
     if (milestones.has(event.kind)) return { kind: "invalid" };
     milestones.set(event.kind, event);
@@ -24,6 +32,10 @@ export function getWorkerEvidence(events: readonly unknown[]): Evidence {
   const started = milestones.get("worker_started");
   const returned = milestones.get("worker_returned");
   if (!started && !returned) return { kind: "none" };
+  if (expiredBeforeStart) return { kind: "invalid" };
+  if (terminalSeq !== null && ((started && terminalSeq < started.seq) || (returned && terminalSeq < returned.seq))) {
+    return { kind: "invalid" };
+  }
 
   const expected = workerPrefix.slice(0, returned ? 4 : 3);
   if (returned && milestones.has("result_saved")) expected.push("result_saved");

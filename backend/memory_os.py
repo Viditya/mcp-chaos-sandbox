@@ -18,11 +18,24 @@ from pathlib import Path
 from typing import Any, Protocol, Sequence
 
 
+DEFAULT_SCOPE = "global"
+
+
+def _validate_scope(scope: str) -> str:
+    if not isinstance(scope, str):
+        raise ValueError("scope must be a non-empty string.")
+    cleaned = scope.strip()
+    if not cleaned or len(cleaned) > 128:
+        raise ValueError("scope must be 1–128 non-whitespace characters.")
+    return cleaned
+
+
 @dataclass(frozen=True)
 class PinnedMemory:
     key: str
     value: str
     updated_at: float
+    scope: str = DEFAULT_SCOPE
 
 
 @dataclass(frozen=True)
@@ -43,9 +56,17 @@ class GraphMemory(Protocol):
         entities: Sequence[str] = (),
         relations: Sequence[dict[str, str]] = (),
         metadata: dict[str, Any] | None = None,
+        scope: str = DEFAULT_SCOPE,
     ) -> None: ...
 
-    def search(self, *, vector: Sequence[float], limit: int = 5) -> list[dict[str, Any]]: ...
+    def search(
+        self,
+        *,
+        vector: Sequence[float],
+        limit: int = 5,
+        scope: str | None = None,
+        include_global: bool = False,
+    ) -> list[dict[str, Any]]: ...
 
 
 class GraphMemoryUnavailable(RuntimeError):
@@ -64,9 +85,11 @@ class SQLiteMemory:
                 """
                 PRAGMA journal_mode=WAL;
                 CREATE TABLE IF NOT EXISTS pinned_memory (
-                    memory_key TEXT PRIMARY KEY,
+                    scope TEXT NOT NULL DEFAULT 'global',
+                    memory_key TEXT NOT NULL,
                     value TEXT NOT NULL,
-                    updated_at REAL NOT NULL
+                    updated_at REAL NOT NULL,
+                    PRIMARY KEY(scope, memory_key)
                 );
                 CREATE TABLE IF NOT EXISTS rolling_summaries (
                     scope TEXT PRIMARY KEY,
@@ -76,6 +99,7 @@ class SQLiteMemory:
                 );
                 CREATE TABLE IF NOT EXISTS pinned_proposals (
                     proposal_id TEXT PRIMARY KEY,
+                    scope TEXT NOT NULL DEFAULT 'global',
                     memory_key TEXT NOT NULL,
                     value TEXT NOT NULL,
                     status TEXT NOT NULL,
@@ -85,6 +109,7 @@ class SQLiteMemory:
                 );
                 CREATE TABLE IF NOT EXISTS pinned_audit (
                     audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    scope TEXT NOT NULL DEFAULT 'global',
                     memory_key TEXT NOT NULL,
                     action TEXT NOT NULL,
                     actor TEXT NOT NULL,
@@ -104,57 +129,106 @@ class SQLiteMemory:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(idempotency_records)")}
             if "status" not in columns:
                 db.execute("ALTER TABLE idempotency_records ADD COLUMN status TEXT NOT NULL DEFAULT 'completed'")
+            pinned_cols = {row["name"] for row in db.execute("PRAGMA table_info(pinned_memory)")}
+            if "scope" not in pinned_cols:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("ALTER TABLE pinned_memory RENAME TO pinned_memory_legacy")
+                db.execute(
+                    """
+                    CREATE TABLE pinned_memory (
+                        scope TEXT NOT NULL DEFAULT 'global',
+                        memory_key TEXT NOT NULL,
+                        value TEXT NOT NULL,
+                        updated_at REAL NOT NULL,
+                        PRIMARY KEY(scope, memory_key)
+                    )
+                    """
+                )
+                db.execute(
+                    "INSERT INTO pinned_memory(scope, memory_key, value, updated_at) "
+                    "SELECT 'global', memory_key, value, updated_at FROM pinned_memory_legacy"
+                )
+                db.execute("DROP TABLE pinned_memory_legacy")
+            proposal_cols = {row["name"] for row in db.execute("PRAGMA table_info(pinned_proposals)")}
+            if "scope" not in proposal_cols:
+                db.execute("ALTER TABLE pinned_proposals ADD COLUMN scope TEXT NOT NULL DEFAULT 'global'")
+            audit_cols = {row["name"] for row in db.execute("PRAGMA table_info(pinned_audit)")}
+            if "scope" not in audit_cols:
+                db.execute("ALTER TABLE pinned_audit ADD COLUMN scope TEXT NOT NULL DEFAULT 'global'")
 
     def _connect(self) -> sqlite3.Connection:
         db = sqlite3.connect(self.database_path, timeout=10)
         db.row_factory = sqlite3.Row
         return db
 
-    def pin(self, key: str, value: str) -> PinnedMemory:
+    def pin(self, key: str, value: str, *, scope: str = DEFAULT_SCOPE) -> PinnedMemory:
+        scoped = _validate_scope(scope)
         now = time.time()
         with self._connect() as db:
             db.execute(
-                "INSERT INTO pinned_memory(memory_key,value,updated_at) VALUES(?,?,?) "
-                "ON CONFLICT(memory_key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-                (key, value, now),
+                "INSERT INTO pinned_memory(scope,memory_key,value,updated_at) VALUES(?,?,?,?) "
+                "ON CONFLICT(scope,memory_key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (scoped, key, value, now),
             )
-        return PinnedMemory(key=key, value=value, updated_at=now)
+        return PinnedMemory(key=key, value=value, updated_at=now, scope=scoped)
 
-    def pin_idempotent(self, *, idempotency_key: str, key: str, value: str, approver: str) -> tuple[PinnedMemory, bool]:
+    def pin_idempotent(
+        self,
+        *,
+        idempotency_key: str,
+        key: str,
+        value: str,
+        approver: str,
+        scope: str = DEFAULT_SCOPE,
+    ) -> tuple[PinnedMemory, bool]:
+        scoped = _validate_scope(scope)
         now = time.time()
-        response = {"key": key, "value": value, "updated_at": now}
-        body_hash = hashlib.sha256(json.dumps({"key": key, "value": value}, sort_keys=True).encode()).hexdigest()
+        response = {"key": key, "value": value, "updated_at": now, "scope": scoped}
+        hash_payload = {"key": key, "value": value} if scoped == DEFAULT_SCOPE else {"scope": scoped, "key": key, "value": value}
+        body_hash = hashlib.sha256(json.dumps(hash_payload, sort_keys=True).encode()).hexdigest()
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             replay = self._lookup_idempotency(db, "pin", idempotency_key, body_hash)
             if replay is not None:
                 return PinnedMemory(**replay), True
             db.execute(
-                "INSERT INTO pinned_memory(memory_key,value,updated_at) VALUES(?,?,?) "
-                "ON CONFLICT(memory_key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
-                (key, value, now),
+                "INSERT INTO pinned_memory(scope,memory_key,value,updated_at) VALUES(?,?,?,?) "
+                "ON CONFLICT(scope,memory_key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at",
+                (scoped, key, value, now),
             )
             db.execute(
                 "INSERT INTO idempotency_records(operation,idempotency_key,request_hash,response_json,status,created_at) "
                 "VALUES(?,?,?,?,?,?)",
                 ("pin", idempotency_key, body_hash, json.dumps(response), "completed", now),
             )
-            db.execute("INSERT INTO pinned_audit(memory_key,action,actor,occurred_at) VALUES(?,?,?,?)", (key, "direct_write", approver, now))
+            db.execute(
+                "INSERT INTO pinned_audit(scope,memory_key,action,actor,occurred_at) VALUES(?,?,?,?,?)",
+                (scoped, key, "direct_write", approver, now),
+            )
         return PinnedMemory(**response), False
 
-    def propose_pin_idempotent(self, *, idempotency_key: str, key: str, value: str) -> tuple[dict[str, Any], bool]:
+    def propose_pin_idempotent(
+        self,
+        *,
+        idempotency_key: str,
+        key: str,
+        value: str,
+        scope: str = DEFAULT_SCOPE,
+    ) -> tuple[dict[str, Any], bool]:
+        scoped = _validate_scope(scope)
         now = time.time()
         proposal_id = uuid.uuid4().hex
-        request_hash = hashlib.sha256(json.dumps({"key": key, "value": value}, sort_keys=True).encode()).hexdigest()
-        response = {"proposal_id": proposal_id, "key": key, "value": value, "status": "pending", "proposed_at": now}
+        hash_payload = {"key": key, "value": value} if scoped == DEFAULT_SCOPE else {"scope": scoped, "key": key, "value": value}
+        request_hash = hashlib.sha256(json.dumps(hash_payload, sort_keys=True).encode()).hexdigest()
+        response = {"proposal_id": proposal_id, "scope": scoped, "key": key, "value": value, "status": "pending", "proposed_at": now}
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             replay = self._lookup_idempotency(db, "pin_proposal", idempotency_key, request_hash)
             if replay is not None:
                 return replay, True
             db.execute(
-                "INSERT INTO pinned_proposals(proposal_id,memory_key,value,status,proposed_at) VALUES(?,?,?,'pending',?)",
-                (proposal_id, key, value, now),
+                "INSERT INTO pinned_proposals(proposal_id,scope,memory_key,value,status,proposed_at) VALUES(?,?,?,?,'pending',?)",
+                (proposal_id, scoped, key, value, now),
             )
             db.execute(
                 "INSERT INTO idempotency_records(operation,idempotency_key,request_hash,response_json,status,created_at) VALUES(?,?,?,?,?,?)",
@@ -169,40 +243,116 @@ class SQLiteMemory:
             row = db.execute("SELECT * FROM pinned_proposals WHERE proposal_id=?", (proposal_id,)).fetchone()
             if row is None:
                 return None
+            scoped = row["scope"]
             target = "approved" if approve else "rejected"
             if row["status"] == target:
-                current = db.execute("SELECT memory_key,value,updated_at FROM pinned_memory WHERE memory_key=?", (row["memory_key"],)).fetchone()
-                return {"proposal_id": proposal_id, "status": target, "key": row["memory_key"], "value": row["value"], "updated_at": row["resolved_at"] if approve else None, "approver": row["approver"], "replayed": True}
+                return {
+                    "proposal_id": proposal_id,
+                    "scope": scoped,
+                    "status": target,
+                    "key": row["memory_key"],
+                    "value": row["value"],
+                    "updated_at": row["resolved_at"] if approve else None,
+                    "approver": row["approver"],
+                    "replayed": True,
+                }
             if row["status"] != "pending":
                 raise ValueError(f"Proposal is already {row['status']}.")
             updated_at = None
             if approve:
-                db.execute("INSERT INTO pinned_memory(memory_key,value,updated_at) VALUES(?,?,?) ON CONFLICT(memory_key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at", (row["memory_key"], row["value"], now))
-                db.execute("INSERT INTO pinned_audit(memory_key,action,actor,occurred_at) VALUES(?,?,?,?)", (row["memory_key"], "proposal_approved", approver, now))
+                db.execute(
+                    "INSERT INTO pinned_memory(scope,memory_key,value,updated_at) VALUES(?,?,?,?) "
+                    "ON CONFLICT(scope,memory_key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at",
+                    (scoped, row["memory_key"], row["value"], now),
+                )
+                db.execute(
+                    "INSERT INTO pinned_audit(scope,memory_key,action,actor,occurred_at) VALUES(?,?,?,?,?)",
+                    (scoped, row["memory_key"], "proposal_approved", approver, now),
+                )
                 updated_at = now
-            db.execute("UPDATE pinned_proposals SET status=?,resolved_at=?,approver=? WHERE proposal_id=? AND status='pending'", (target, now, approver, proposal_id))
-            return {"proposal_id": proposal_id, "status": target, "key": row["memory_key"], "value": row["value"], "updated_at": updated_at, "approver": approver, "replayed": False}
+            else:
+                db.execute(
+                    "INSERT INTO pinned_audit(scope,memory_key,action,actor,occurred_at) VALUES(?,?,?,?,?)",
+                    (scoped, row["memory_key"], "proposal_rejected", approver, now),
+                )
+            db.execute(
+                "UPDATE pinned_proposals SET status=?,resolved_at=?,approver=? WHERE proposal_id=? AND status='pending'",
+                (target, now, approver, proposal_id),
+            )
+            return {
+                "proposal_id": proposal_id,
+                "scope": scoped,
+                "status": target,
+                "key": row["memory_key"],
+                "value": row["value"],
+                "updated_at": updated_at,
+                "approver": approver,
+                "replayed": False,
+            }
 
-    def list_pin_proposals(self, status: str = "pending", limit: int = 100) -> list[dict[str, Any]]:
+    def list_pin_proposals(
+        self,
+        status: str = "pending",
+        limit: int = 100,
+        *,
+        scope: str | None = None,
+    ) -> list[dict[str, Any]]:
         if status not in {"pending", "approved", "rejected"} or not 1 <= limit <= 500:
             raise ValueError("status must be pending/approved/rejected and limit must be 1–500.")
         with self._connect() as db:
-            rows = db.execute("SELECT proposal_id,memory_key,value,status,proposed_at,resolved_at,approver FROM pinned_proposals WHERE status=? ORDER BY proposed_at LIMIT ?", (status, limit)).fetchall()
+            if scope is None:
+                rows = db.execute(
+                    "SELECT proposal_id,scope,memory_key,value,status,proposed_at,resolved_at,approver "
+                    "FROM pinned_proposals WHERE status=? ORDER BY proposed_at LIMIT ?",
+                    (status, limit),
+                ).fetchall()
+            else:
+                scoped = _validate_scope(scope)
+                rows = db.execute(
+                    "SELECT proposal_id,scope,memory_key,value,status,proposed_at,resolved_at,approver "
+                    "FROM pinned_proposals WHERE status=? AND scope=? ORDER BY proposed_at LIMIT ?",
+                    (status, scoped, limit),
+                ).fetchall()
         return [dict(row) for row in rows]
 
-    def get_pinned(self, key: str) -> PinnedMemory | None:
+    def get_pinned(self, key: str, *, scope: str = DEFAULT_SCOPE) -> PinnedMemory | None:
+        scoped = _validate_scope(scope)
         with self._connect() as db:
             row = db.execute(
-                "SELECT memory_key,value,updated_at FROM pinned_memory WHERE memory_key=?", (key,)
+                "SELECT scope,memory_key,value,updated_at FROM pinned_memory WHERE scope=? AND memory_key=?",
+                (scoped, key),
             ).fetchone()
-        return None if row is None else PinnedMemory(row["memory_key"], row["value"], row["updated_at"])
+        return None if row is None else PinnedMemory(row["memory_key"], row["value"], row["updated_at"], row["scope"])
 
-    def list_pinned(self, limit: int = 100) -> list[PinnedMemory]:
+    def list_pinned(
+        self,
+        limit: int = 100,
+        *,
+        scope: str | None = None,
+        include_global: bool = False,
+    ) -> list[PinnedMemory]:
         with self._connect() as db:
-            rows = db.execute(
-                "SELECT memory_key,value,updated_at FROM pinned_memory ORDER BY memory_key LIMIT ?", (limit,)
-            ).fetchall()
-        return [PinnedMemory(row["memory_key"], row["value"], row["updated_at"]) for row in rows]
+            if scope is None:
+                rows = db.execute(
+                    "SELECT scope,memory_key,value,updated_at FROM pinned_memory "
+                    "ORDER BY scope, memory_key LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            else:
+                scoped = _validate_scope(scope)
+                if include_global and scoped != DEFAULT_SCOPE:
+                    rows = db.execute(
+                        "SELECT scope,memory_key,value,updated_at FROM pinned_memory "
+                        "WHERE scope IN (?, ?) ORDER BY scope, memory_key LIMIT ?",
+                        (scoped, DEFAULT_SCOPE, limit),
+                    ).fetchall()
+                else:
+                    rows = db.execute(
+                        "SELECT scope,memory_key,value,updated_at FROM pinned_memory "
+                        "WHERE scope=? ORDER BY memory_key LIMIT ?",
+                        (scoped, limit),
+                    ).fetchall()
+        return [PinnedMemory(row["memory_key"], row["value"], row["updated_at"], row["scope"]) for row in rows]
 
     def put_summary(self, scope: str, summary: str, *, expected_revision: int | None = None) -> RollingSummary:
         now = time.time()
@@ -367,9 +517,11 @@ class QdrantGraphMemory:
         entities: Sequence[str] = (),
         relations: Sequence[dict[str, str]] = (),
         metadata: dict[str, Any] | None = None,
+        scope: str = DEFAULT_SCOPE,
     ) -> None:
         from qdrant_client.http import models
 
+        scoped = _validate_scope(scope)
         if len(vector) != self.vector_size:
             raise ValueError(f"Vector dimension {len(vector)} does not match configured size {self.vector_size}.")
         if not all(math.isfinite(value) for value in vector):
@@ -377,12 +529,14 @@ class QdrantGraphMemory:
         graph_entities = set(entities)
         for relation in relations:
             graph_entities.update(value for name in ("source", "target") if (value := relation.get(name)))
+        point_key = f"kalki-memory:{memory_id}" if scoped == DEFAULT_SCOPE else f"kalki-memory:{scoped}:{memory_id}"
         point = models.PointStruct(
-            id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"kalki-memory:{memory_id}")),
+            id=str(uuid.uuid5(uuid.NAMESPACE_URL, point_key)),
             vector=list(vector),
             payload={
                 "text": text,
                 "memory_id": memory_id,
+                "scope": scoped,
                 "entities": sorted(graph_entities),
                 "relations": list(relations),
                 "metadata": metadata or {},
@@ -391,24 +545,59 @@ class QdrantGraphMemory:
         )
         self.client.upsert(collection_name=self.collection, points=[point], wait=True)
 
-    def search(self, *, vector: Sequence[float], limit: int = 5) -> list[dict[str, Any]]:
+    def search(
+        self,
+        *,
+        vector: Sequence[float],
+        limit: int = 5,
+        scope: str | None = None,
+        include_global: bool = False,
+    ) -> list[dict[str, Any]]:
         if len(vector) != self.vector_size:
             raise ValueError(f"Vector dimension {len(vector)} does not match configured size {self.vector_size}.")
         if not all(math.isfinite(value) for value in vector):
             raise ValueError("Vector values must all be finite numbers.")
         from qdrant_client.http import models
 
+        allowed_scopes: set[str] | None = None
+        scope_condition = None
+        if scope is not None:
+            scoped = _validate_scope(scope)
+            if include_global and scoped != DEFAULT_SCOPE:
+                allowed_scopes = {scoped, DEFAULT_SCOPE}
+                scope_condition = models.FieldCondition(
+                    key="scope", match=models.MatchAny(any=[scoped, DEFAULT_SCOPE])
+                )
+            else:
+                allowed_scopes = {scoped}
+                scope_condition = models.FieldCondition(key="scope", match=models.MatchValue(value=scoped))
+
+        def _scope_allowed(payload: dict[str, Any]) -> bool:
+            if allowed_scopes is None:
+                return True
+            item_scope = payload.get("scope")
+            if item_scope is None:
+                return False
+            return item_scope in allowed_scopes
+
         # Reserve some result slots for relation-linked memories so graph
         # expansion can contribute even when the vector search is very close.
         semantic_limit = max(1, limit // 2) if limit > 1 else 1
-        hits = self.client.search(
-            collection_name=self.collection, query_vector=list(vector), limit=semantic_limit
-        )
+        search_kwargs: dict[str, Any] = {
+            "collection_name": self.collection,
+            "query_vector": list(vector),
+            "limit": semantic_limit,
+        }
+        if scope_condition is not None:
+            search_kwargs["query_filter"] = models.Filter(must=[scope_condition])
+        hits = self.client.search(**search_kwargs)
         results: list[dict[str, Any]] = []
         seen: set[str] = set()
         seed_entities: set[str] = set()
         for hit in hits:
             payload = hit.payload or {}
+            if not _scope_allowed(payload):
+                continue
             memory_id = str(payload.get("memory_id", hit.id))
             seen.add(memory_id)
             seed_entities.update(payload.get("entities", []))
@@ -418,11 +607,13 @@ class QdrantGraphMemory:
         if remaining <= 0 or not seed_entities:
             return results[:limit]
 
+        should_entities = [
+            models.FieldCondition(key="entities", match=models.MatchValue(value=entity))
+            for entity in seed_entities
+        ]
         scroll_filter = models.Filter(
-            should=[
-                models.FieldCondition(key="entities", match=models.MatchValue(value=entity))
-                for entity in seed_entities
-            ]
+            must=[scope_condition] if scope_condition is not None else None,
+            should=should_entities,
         )
         neighbors, _ = self.client.scroll(
             collection_name=self.collection,
@@ -433,6 +624,8 @@ class QdrantGraphMemory:
         )
         for point in neighbors:
             payload = point.payload or {}
+            if not _scope_allowed(payload):
+                continue
             memory_id = str(payload.get("memory_id", point.id))
             if memory_id in seen:
                 continue
@@ -468,23 +661,31 @@ class MemoryCoordinator:
         query_vector: Sequence[float] | None = None,
         limit: int = 5,
         pinned_limit: int = 100,
+        include_global: bool = False,
     ) -> dict[str, Any]:
+        scoped = _validate_scope(scope)
         if not 1 <= limit <= 50:
             raise ValueError("limit must be between 1 and 50.")
         if not 1 <= pinned_limit <= 500:
             raise ValueError("pinned_limit must be between 1 and 500.")
-        pinned = self.sqlite.list_pinned(limit=pinned_limit)
-        summary = self.sqlite.get_summary(scope)
+        pinned = self.sqlite.list_pinned(limit=pinned_limit, scope=scoped, include_global=include_global)
+        summary = self.sqlite.get_summary(scoped)
         if query_vector is None:
             graph_memories: list[dict[str, Any]] = []
             graph_status = "not_requested"
         else:
             if self.graph is None:
                 raise GraphMemoryUnavailable("Qdrant graph memory is not configured.")
-            graph_memories = self.graph.search(vector=query_vector, limit=limit)
+            graph_memories = self.graph.search(
+                vector=query_vector,
+                limit=limit,
+                scope=scoped,
+                include_global=include_global,
+            )
             graph_status = "searched"
         return {
-            "scope": scope,
+            "scope": scoped,
+            "include_global": include_global,
             "pinned_state": [item.__dict__ for item in pinned],
             "rolling_summary": None if summary is None else summary.__dict__,
             "graph_memories": graph_memories,

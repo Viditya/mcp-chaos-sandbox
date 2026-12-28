@@ -13,7 +13,13 @@ bearer_scheme = HTTPBearer(auto_error=True)
 
 def configured_bearer_token() -> str | None:
     token = os.getenv("SANDBOX_BEARER_TOKEN")
-    if not token or token == "replace-with-a-random-local-token" or len(token) < 32 or not token.isascii():
+    if (
+        not token
+        or token == "replace-with-a-random-local-token"
+        or len(token) < 32
+        or not token.isascii()
+        or token.strip() != token
+    ):
         return None
     return token
 

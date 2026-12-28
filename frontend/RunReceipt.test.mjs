@@ -372,6 +372,7 @@ test("expired_before_start is accepted only without gate, worker, save, deadline
     [claim, expired, { seq: 3, kind: "expired_before_start", at: 3 }],
     [claim, { seq: 2, kind: "gate_evaluated", at: 2 }, { seq: 3, kind: "expired_before_start", at: 3 }],
     [claim, expired, { seq: 3, kind: "worker_started", at: 3 }],
+    [claim, expired, { seq: 3, kind: "worker_returned", at: 3 }],
     [claim, expired, { seq: 3, kind: "result_saved", at: 3 }],
     [claim, expired, { seq: 3, kind: "stop_recorded", at: 3 }],
     [claim, expired, { seq: 3, kind: "execution_deadline_reached", at: 3 }],
@@ -382,4 +383,11 @@ test("expired_before_start is accepted only without gate, worker, save, deadline
     () => parseTrackedRun({ ...base, execution: "lease_open", events: [claim, expired] }, id),
     /inconsistent/i,
   );
+  assert.match(getRunStatusLabel({ execution: "expired_before_start", events: [claim, expired, { seq: 3, kind: "worker_returned", at: 3 }] }), /unconfirmed/i);
+  const { getStopReceipt } = await vite.ssrLoadModule("/RunReceipt.tsx");
+  assert.equal(getSavedReceipt({ execution: "result_saved", events: [claim, savedAfterRun, { ...expired, seq: 15 }] }), null);
+  assert.equal(getStopReceipt({ execution: "stop_recorded", events: [claim, { seq: 3, kind: "stop_recorded", at: 3 }, { ...expired, seq: 4 }] }), null);
+  assert.equal(getWorkerEvidence([claim, gate, { seq: 5, kind: "stop_recorded", at: 5 }, { ...started, seq: 6 }]).kind, "invalid");
+  assert.equal(getWorkerEvidence([claim, gate, { ...expired, seq: 5 }, { ...started, seq: 6 }]).kind, "invalid");
+  assert.equal(getWorkerEvidence([claim, gate, started, { seq: 9, kind: "execution_deadline_reached", at: 9 }, { ...returned, seq: 10 }]).kind, "invalid");
 });

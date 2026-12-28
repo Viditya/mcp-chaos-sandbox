@@ -11,14 +11,14 @@ export function isRunEvent(event: unknown): event is RunEvent {
 
 export function getSavedReceipt(run: RunEvidence): RunEvent | null {
   if (run.execution !== "result_saved" || !run.events.every(isRunEvent)) return null;
-  if (run.events.some(event => event.kind === "execution_deadline_reached" || event.kind === "stop_recorded")) return null;
+  if (run.events.some(event => event.kind === "execution_deadline_reached" || event.kind === "stop_recorded" || event.kind === "expired_before_start")) return null;
   const saves = run.events.filter(event => event.kind === "result_saved");
   return saves.length === 1 ? saves[0] : null;
 }
 
 export function getStopReceipt(run: RunEvidence): RunEvent | null {
   if (run.execution !== "stop_recorded" || !run.events.every(isRunEvent)) return null;
-  if (run.events.some(event => event.kind === "execution_deadline_reached" || event.kind === "result_saved")) return null;
+  if (run.events.some(event => event.kind === "execution_deadline_reached" || event.kind === "result_saved" || event.kind === "expired_before_start")) return null;
   const stops = run.events.filter(event => event.kind === "stop_recorded");
   return stops.length === 1 ? stops[0] : null;
 }
