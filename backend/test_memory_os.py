@@ -124,8 +124,18 @@ def test_graph_memory_api_contract_round_trips_through_qdrant(client) -> None:
 def test_recall_assembles_all_three_memory_tiers(client) -> None:
     pinned = client.put(
         "/api/v1/memory/pinned",
-        json={"key": "project.name", "value": "KALKI"},
+        json={"key": "project.name", "value": "KALKI", "scope": "project-kalki"},
         headers={**AUTH, **APPROVAL, "Idempotency-Key": "recall-pin-request-001"},
+    )
+    other_pinned = client.put(
+        "/api/v1/memory/pinned",
+        json={"key": "project.name", "value": "OTHER", "scope": "project-other"},
+        headers={**AUTH, **APPROVAL, "Idempotency-Key": "recall-pin-request-002"},
+    )
+    global_pinned = client.put(
+        "/api/v1/memory/pinned",
+        json={"key": "user.locale", "value": "hi-IN"},
+        headers={**AUTH, **APPROVAL, "Idempotency-Key": "recall-pin-request-003"},
     )
     summary = client.put(
         "/api/v1/memory/summary",
@@ -136,9 +146,21 @@ def test_recall_assembles_all_three_memory_tiers(client) -> None:
         "/api/v1/memory/graph",
         json={
             "memory_id": "recall-graph-1",
+            "scope": "project-kalki",
             "text": "Memory tiers share a context assembly contract.",
             "vector": [1.0, 0.0, 0.0],
             "entities": ["KALKI", "Memory OS"],
+        },
+        headers=AUTH,
+    )
+    other_graph = client.put(
+        "/api/v1/memory/graph",
+        json={
+            "memory_id": "recall-graph-other",
+            "scope": "project-other",
+            "text": "Must never leak via vector or entity expansion.",
+            "vector": [1.0, 0.0, 0.0],
+            "entities": ["KALKI"],
         },
         headers=AUTH,
     )
@@ -148,14 +170,25 @@ def test_recall_assembles_all_three_memory_tiers(client) -> None:
         headers=AUTH,
     )
 
-    assert pinned.status_code == summary.status_code == 200
-    assert graph.status_code == 202
+    assert pinned.status_code == other_pinned.status_code == global_pinned.status_code == summary.status_code == 200
+    assert graph.status_code == other_graph.status_code == 202
     assert recalled.status_code == 200
     context = recalled.json()
-    assert context["pinned_state"][0]["value"] == "KALKI"
+    assert context["scope"] == "project-kalki"
+    assert context["include_global"] is False
+    assert [(item["scope"], item["value"]) for item in context["pinned_state"]] == [("project-kalki", "KALKI")]
     assert context["rolling_summary"]["summary"] == "Build a governed Super-Agent OS."
-    assert context["graph_memories"][0]["id"] == "recall-graph-1"
+    assert [m["id"] for m in context["graph_memories"]] == ["recall-graph-1"]
     assert context["graph_status"] == "searched"
+
+    with_global = client.post(
+        "/api/v1/memory/recall",
+        json={"scope": "project-kalki", "query_vector": [1.0, 0.0, 0.0], "include_global": True},
+        headers=AUTH,
+    ).json()
+    assert {item["key"] for item in with_global["pinned_state"]} == {"project.name", "user.locale"}
+    assert "OTHER" not in {item["value"] for item in with_global["pinned_state"]}
+    assert [m["id"] for m in with_global["graph_memories"]] == ["recall-graph-1"]
 
 
 def test_sqlite_pinned_and_summary_survive_new_service_instance(tmp_path) -> None:
@@ -179,18 +212,21 @@ def test_default_mcp_server_registers_only_read_tools() -> None:
 
 def test_mcp_recall_tool_assembles_pinned_and_rolling_tiers(tmp_path, monkeypatch) -> None:
     store = SQLiteMemory(tmp_path / "mcp-memory.db")
+    monkeypatch.setattr(memory_mcp, "MCP_PROFILE", memory_mcp.LOCAL_OPERATOR)
     monkeypatch.setattr(memory_mcp, "memory", store)
     monkeypatch.setattr(memory_mcp, "memory_os", MemoryCoordinator(store))
-    proposal = memory_mcp.propose_pinned_memory("project.name", "KALKI", "mcp-pin-request-0001")
-    assert store.get_pinned("project.name") is None
+    proposal = memory_mcp.propose_pinned_memory("project.name", "KALKI", "mcp-pin-request-0001", scope="project-kalki")
+    assert store.get_pinned("project.name", scope="project-kalki") is None
     assert proposal["status"] == "pending"
+    assert proposal["scope"] == "project-kalki"
     store.resolve_pin_proposal(proposal["proposal_id"], approver="test-operator", approve=True)
+    store.pin("project.name", "OTHER", scope="project-other")
     memory_mcp.update_rolling_summary(
         "project-kalki", "A governed Super-Agent OS.", "mcp-summary-request-01"
     )
 
     context = memory_mcp.recall_memory("project-kalki")
-    assert context["pinned_state"][0]["value"] == "KALKI"
+    assert [item["value"] for item in context["pinned_state"]] == ["KALKI"]
     assert context["rolling_summary"]["summary"] == "A governed Super-Agent OS."
     assert context["graph_status"] == "not_requested"
 
@@ -243,6 +279,7 @@ def test_document_index_http_contract_and_auth(client) -> None:
 
 def test_document_index_fastapi_and_mcp_share_contract_and_storage(client, monkeypatch) -> None:
     shared_index = LocalKnowledgeIndex(client.app.state.memory_sqlite.database_path)
+    monkeypatch.setattr(memory_mcp, "MCP_PROFILE", memory_mcp.LOCAL_OPERATOR)
     monkeypatch.setattr(memory_mcp, "knowledge", shared_index)
     from_http = {"document_id": "http-source", "source_uri": "fixture://http", "content": "Shared SQLite FTS evidence from FastAPI", "metadata": {"claim_class": "SOURCE_REPORTED", "rights_status": "citation_only", "source_system": "drive", "namespace": "parampara_content"}}
     indexed = client.put("/api/v1/memory/documents", json=from_http, headers=AUTH)
@@ -317,3 +354,177 @@ def test_compact_search_preserves_scope_and_provenance_without_metadata(client, 
     assert client.post(endpoint, json={**scoped, "include_metadata": False}).status_code == 403
     empty = client.post(endpoint, json={**scoped, "namespace": "empty", "include_metadata": False}, headers=AUTH)
     assert empty.status_code == 200 and empty.json() == []
+
+
+def test_legacy_pinned_table_migrates_to_composite_scope_key(tmp_path) -> None:
+    import sqlite3
+
+    path = tmp_path / "legacy-pin.db"
+    with sqlite3.connect(path) as db:
+        db.executescript(
+            """
+            CREATE TABLE pinned_memory (
+                memory_key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at REAL NOT NULL
+            );
+            INSERT INTO pinned_memory VALUES ('project.name', 'LEGACY_GLOBAL', 1.0);
+            CREATE TABLE pinned_proposals (
+                proposal_id TEXT PRIMARY KEY,
+                memory_key TEXT NOT NULL,
+                value TEXT NOT NULL,
+                status TEXT NOT NULL,
+                proposed_at REAL NOT NULL,
+                resolved_at REAL,
+                approver TEXT
+            );
+            CREATE TABLE pinned_audit (
+                audit_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                memory_key TEXT NOT NULL,
+                action TEXT NOT NULL,
+                actor TEXT NOT NULL,
+                occurred_at REAL NOT NULL
+            );
+            """
+        )
+    store = SQLiteMemory(path)
+    assert store.get_pinned("project.name").value == "LEGACY_GLOBAL"
+    store.pin("project.name", "ALPHA", scope="alpha")
+    store.pin("project.name", "BETA", scope="beta")
+    assert store.get_pinned("project.name").value == "LEGACY_GLOBAL"
+    assert store.get_pinned("project.name", scope="alpha").value == "ALPHA"
+    assert store.get_pinned("project.name", scope="beta").value == "BETA"
+
+
+def test_http_supersede_and_expiry_filtering(client) -> None:
+    client.put(
+        "/api/v1/memory/documents",
+        json={
+            "document_id": "v1",
+            "source_uri": "fixture://v1",
+            "content": "kalki lifecycle alpha evidence",
+            "metadata": {"reviewed_at": "2026-01-01T00:00:00Z", "review_expires_at": "2026-06-01T00:00:00Z"},
+        },
+        headers=AUTH,
+    )
+    client.put(
+        "/api/v1/memory/documents",
+        json={
+            "document_id": "v2",
+            "source_uri": "fixture://v2",
+            "content": "kalki lifecycle beta evidence",
+            "metadata": {"reviewed_at": "2026-12-01T00:00:00Z", "review_expires_at": "2027-12-01T00:00:00Z"},
+        },
+        headers=AUTH,
+    )
+    superseded = client.post(
+        "/api/v1/memory/documents/v1/supersede",
+        json={"superseded_by": "v2", "reviewed_at": "2026-12-10T00:00:00Z"},
+        headers=AUTH,
+    )
+    assert superseded.status_code == 200
+    assert superseded.json() == {"document_id": "v1", "superseded_by": "v2", "namespace": "kalki_core"}
+
+    active = client.post(
+        "/api/v1/memory/documents/search",
+        json={"query": "lifecycle", "as_of": "2026-12-27T00:00:00Z"},
+        headers=AUTH,
+    ).json()
+    assert [row["document_id"] for row in active] == ["v2"]
+    assert active[0]["provenance_status"] == "active"
+    assert active[0]["metadata"]["supersedes"] == "v1"
+
+    all_rows = client.post(
+        "/api/v1/memory/documents/search",
+        json={"query": "lifecycle", "include_expired": True, "include_superseded": True, "as_of": "2026-12-27T00:00:00Z"},
+        headers=AUTH,
+    ).json()
+    by_id = {row["document_id"]: row["provenance_status"] for row in all_rows}
+    assert by_id == {"v1": "expired_and_superseded", "v2": "active"}
+
+
+def test_mcp_mutators_refuse_direct_call_in_read_only_profile(monkeypatch) -> None:
+    monkeypatch.setattr(memory_mcp, "MCP_PROFILE", memory_mcp.READ_ONLY)
+    with pytest.raises(PermissionError, match="local_operator"):
+        memory_mcp.index_document("d", "fixture://d", "blocked")
+    with pytest.raises(PermissionError, match="local_operator"):
+        memory_mcp.delete_document("d")
+    with pytest.raises(PermissionError, match="local_operator"):
+        memory_mcp.propose_pinned_memory("k", "v", "req-idemp-0001")
+    with pytest.raises(PermissionError, match="local_operator"):
+        memory_mcp.update_rolling_summary("s", "sum", "req-idemp-0002")
+    with pytest.raises(PermissionError, match="local_operator"):
+        memory_mcp.write_graph_memory("m", "text", [0.1])
+    with pytest.raises(PermissionError, match="local_operator"):
+        memory_mcp.analyze_private_chat("chat", "fixture://chat")
+
+
+def test_goldfish_memory_guards_audit_and_cross_namespace(client) -> None:
+    import sqlite3
+    from fastapi import HTTPException
+    import backend.memory_api as memory_api
+
+    # Non-ASCII approval token must raise 403 (not TypeError/500), whitespace-only approver returns 400.
+    with pytest.raises(HTTPException) as exc_info:
+        memory_api._require_memory_approver(approval_token="café" * 10, approver="reviewer")
+    assert exc_info.value.status_code == 403
+
+    proposed = client.post(
+        "/api/v1/memory/pinned/proposals",
+        json={"key": "reject.me", "value": "no"},
+        headers={**AUTH, "Idempotency-Key": "reject-proposal-0001"},
+    ).json()
+    blank_approver = client.post(
+        f"/api/v1/memory/pinned/proposals/{proposed['proposal_id']}/reject",
+        headers={**AUTH, **APPROVAL, "X-KALKI-Approver": "   "},
+    )
+    assert blank_approver.status_code == 400
+    rejected = client.post(
+        f"/api/v1/memory/pinned/proposals/{proposed['proposal_id']}/reject",
+        headers={**AUTH, **APPROVAL},
+    )
+    assert rejected.status_code == 200 and rejected.json()["status"] == "rejected"
+    with sqlite3.connect(client.app.state.memory_sqlite.database_path) as db:
+        actions = [r[0] for r in db.execute("SELECT action FROM pinned_audit WHERE memory_key='reject.me'")]
+    assert "proposal_rejected" in actions
+
+    # Cross-namespace overwrite and delete must fail closed (422).
+    ok = client.put(
+        "/api/v1/memory/documents",
+        json={"document_id": "ns-doc", "source_uri": "fixture://a", "content": "ns a content", "metadata": {"namespace": "alpha"}},
+        headers=AUTH,
+    )
+    assert ok.status_code == 200
+    overwrite = client.put(
+        "/api/v1/memory/documents",
+        json={"document_id": "ns-doc", "source_uri": "fixture://b", "content": "ns b content", "metadata": {"namespace": "beta"}},
+        headers=AUTH,
+    )
+    assert overwrite.status_code == 422
+    wrong_del = client.delete("/api/v1/memory/documents/ns-doc?namespace=beta", headers=AUTH)
+    assert wrong_del.status_code == 422
+    right_del = client.delete("/api/v1/memory/documents/ns-doc?namespace=alpha", headers=AUTH)
+    assert right_del.status_code == 200 and right_del.json()["deleted"] is True
+
+
+def test_idempotency_in_progress_returns_409(client) -> None:
+    import hashlib
+    import json
+    import sqlite3
+
+    body = {"scope": "s1", "summary": "hello", "expected_revision": None}
+    body_hash = hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+    with sqlite3.connect(client.app.state.memory_sqlite.database_path) as db:
+        db.execute(
+            "INSERT INTO idempotency_records (operation, idempotency_key, request_hash, response_json, status, created_at) "
+            "VALUES ('summary', 'in-flight-sum-01', ?, '{}', 'processing', 1.0)",
+            (body_hash,),
+        )
+    resp = client.put(
+        "/api/v1/memory/summary",
+        json={"scope": "s1", "summary": "hello"},
+        headers={**AUTH, "Idempotency-Key": "in-flight-sum-01"},
+    )
+    assert resp.status_code == 409
+    assert "in progress" in resp.json()["detail"].lower()
+

@@ -74,3 +74,56 @@ def test_search_isolates_namespaces_by_default_and_explicit_scope(tmp_path):
     assert [hit["document_id"] for hit in index.search("shared source", namespace="parampara_content")] == ["creative"]
     with pytest.raises(ValueError, match="namespace"):
         index.search("shared", namespace="Parampara Content")
+
+
+def test_review_expiry_and_supersession_lifecycle(tmp_path):
+    index = LocalKnowledgeIndex(tmp_path / "lifecycle.db")
+    index.index(
+        "doc-exp",
+        "fixture://exp",
+        "lifecycle shared policy claim",
+        {"reviewed_at": "2026-01-01T00:00:00Z", "review_expires_at": "2026-02-01T05:30:00+05:30"},
+    )
+    index.index(
+        "doc-active",
+        "fixture://active",
+        "lifecycle shared policy claim updated",
+        {"reviewed_at": "2026-01-01T00:00:00Z", "review_expires_at": "2027-01-01T00:00:00Z"},
+    )
+    index.index("doc-other-ns", "fixture://other", "lifecycle shared", {"namespace": "other"})
+
+    # 2026-02-01T05:30:00+05:30 == 2026-02-01T00:00:00Z
+    before_expiry = index.search("lifecycle", as_of="2026-01-31T23:59:59Z")
+    assert {hit["document_id"] for hit in before_expiry} == {"doc-exp", "doc-active"}
+    at_expiry = index.search("lifecycle", as_of="2026-02-01T00:00:00Z")
+    assert [hit["document_id"] for hit in at_expiry] == ["doc-active"]
+    assert 'provenance_status="active"' in at_expiry[0]["evidence"]
+
+    # Validation guards
+    with pytest.raises(ValueError, match="precede"):
+        index.index("bad-exp", "fixture://bad", "text", {"reviewed_at": "2026-05-01T00:00:00Z", "review_expires_at": "2026-04-01T00:00:00Z"})
+    with pytest.raises(ValueError, match="same document_id"):
+        index.index("self", "fixture://self", "text", {"superseded_by": "self"})
+    with pytest.raises(ValueError, match="namespace"):
+        index.supersede("doc-exp", "doc-other-ns")
+    with pytest.raises(LookupError):
+        index.supersede("doc-exp", "missing")
+
+    # Supersede and verify circular/re-target protection
+    index.supersede("doc-exp", "doc-active")
+    with pytest.raises(ValueError, match="Circular"):
+        index.supersede("doc-active", "doc-exp")
+    index.index("doc-v3", "fixture://v3", "lifecycle v3")
+    with pytest.raises(ValueError, match="already superseded"):
+        index.supersede("doc-exp", "doc-v3")
+
+    # Filtering happens before limit, so valid hits are never crowded out by expired/superseded rows.
+    limited = index.search("lifecycle", limit=1, as_of="2026-06-01T00:00:00Z")
+    assert len(limited) == 1
+    assert limited[0]["document_id"] in {"doc-active", "doc-v3"}
+    assert limited[0]["provenance_status"] == "active"
+
+    # Opt-in audit flags expose lifecycle state clearly.
+    audited = index.search("lifecycle", include_expired=True, include_superseded=True, as_of="2026-06-01T00:00:00Z")
+    assert {r["document_id"]: r["provenance_status"] for r in audited}["doc-exp"] == "expired_and_superseded"
+

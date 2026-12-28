@@ -37,7 +37,7 @@ export function parseTrackedRun(input: unknown, expectedId: string): Run {
     : tracked.execution === "result_saved" ? !!getSavedReceipt(tracked)
     : tracked.execution === "expired_before_start"
       ? expiredCount === 1 && deadlines === 0 && !kinds.includes("stop_recorded") && !kinds.includes("result_saved")
-        && !kinds.includes("gate_evaluated") && !kinds.includes("worker_started")
+        && !kinds.includes("gate_evaluated") && !kinds.includes("worker_started") && !kinds.includes("worker_returned")
     : expiredCount === 0 && !kinds.includes("stop_recorded") && !kinds.includes("result_saved")
       && deadlines <= (tracked.execution === "lease_open" ? 0 : 1);
   if (!consistent) throw new Error("Run evidence is inconsistent. Check this run again.");
@@ -54,7 +54,7 @@ export function getRunStatusLabel(run: Pick<Run, "execution" | "events">): strin
     const invalid = !run.events.every(isRunEvent) || expired.length !== 1
       || run.events.some(event => event.kind === "result_saved" || event.kind === "stop_recorded"
         || event.kind === "execution_deadline_reached" || event.kind === "gate_evaluated"
-        || event.kind === "worker_started");
+        || event.kind === "worker_started" || event.kind === "worker_returned");
     return invalid ? "Execution status unconfirmed. Check this run again."
       : "Run expired before start. No gate or tool execution ran.";
   }

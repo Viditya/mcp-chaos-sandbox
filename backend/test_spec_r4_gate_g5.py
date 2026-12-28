@@ -72,10 +72,21 @@ def test_immutable_deadline_and_lane_plus_legacy_migration(tmp_path: Path):
     assert status["deadline_at"] == 125.0
 
     with sqlite3.connect(db_path) as db:
+        col_names = [row[1] for row in db.execute("PRAGMA table_info(chaos_runs)")]
+        assert col_names == ["run_id", "request_key", "lease_until"]
+        # Pre-Spec-R4 / pre-Stop rollback binaries insert positionally into 3-column chaos_runs.
+        db.execute(
+            "INSERT INTO idempotency_records (operation,idempotency_key,request_hash,response_json,status,created_at) "
+            "VALUES ('chaos_execute','rollback-key','rollback-hash','{}','processing',15)"
+        )
+        db.execute("INSERT INTO chaos_runs VALUES ('rollback-run','rollback-key',25)")
         with pytest.raises(sqlite3.IntegrityError, match="immutable"):
-            db.execute("UPDATE chaos_runs SET deadline_at=999 WHERE run_id=?", (claimed.run_id,))
+            db.execute("UPDATE chaos_run_options SET deadline_at=999 WHERE run_id=?", (claimed.run_id,))
         with pytest.raises(sqlite3.IntegrityError, match="immutable"):
-            db.execute("UPDATE chaos_runs SET lane='interactive' WHERE run_id=?", (claimed.run_id,))
+            db.execute("UPDATE chaos_run_options SET lane='interactive' WHERE run_id=?", (claimed.run_id,))
+
+    assert ledger.status("rollback-run")["lane"] == "interactive"
+    assert ledger.status("rollback-run")["deadline_at"] is None
 
     with pytest.raises(ValueError, match="interactive"):
         ledger.claim("bad-lane", "hash-2", lane="batch")
@@ -250,5 +261,49 @@ def test_canonical_hash_matches_pre_spec_r4_when_optional_fields_omitted():
     parsed = SandboxTaskRequest(**{k: v for k, v in legacy_body.items() if v is not None})
     assert main._canonical_request_hash(parsed) == legacy_hash
 
+    explicit_interactive = SandboxTaskRequest(
+        **{k: v for k, v in legacy_body.items() if v is not None}, lane="interactive"
+    )
+    assert main._canonical_request_hash(explicit_interactive) == legacy_hash
+
     async_parsed = SandboxTaskRequest(**{k: v for k, v in legacy_body.items() if v is not None}, lane="async")
     assert main._canonical_request_hash(async_parsed) != legacy_hash
+
+
+def test_atomic_claim_expiry_and_terminal_409_omits_retry_after(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _, headers = _setup_app(tmp_path, monkeypatch)
+    client = TestClient(main.app)
+
+    body = {
+        "session_id": "g5-atomic",
+        "idempotency_key": "g5-atomic-key-1",
+        "intent_query": "Should expire atomically at claim",
+        "intent_confidence": 0.99,
+        "deadline_at": time.time() - 2.0,
+    }
+    first = client.post("/api/v1/chaos/execute", json=body, headers=headers)
+    assert first.status_code == 504
+    assert "Retry-After" not in first.headers
+    run_id = first.headers["X-KALKI-Run-ID"]
+
+    second = client.post("/api/v1/chaos/execute", json=body, headers=headers)
+    assert second.status_code == 409
+    assert second.headers["X-KALKI-Run-ID"] == run_id
+    assert "Retry-After" not in second.headers
+
+
+def test_verify_aggregator_rejects_non_finite_values(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _, headers = _setup_app(tmp_path, monkeypatch)
+    client = TestClient(main.app)
+    resp = client.post(
+        "/api/v1/chaos/verify-aggregator?experiment_id=e1&aggregator_reported_sum=NaN",
+        json=[1.0, 2.0],
+        headers=headers,
+    )
+    assert resp.status_code == 422
+    resp_inf = client.post(
+        "/api/v1/chaos/verify-aggregator?experiment_id=e1&aggregator_reported_sum=Infinity",
+        json=[1.0, 2.0],
+        headers=headers,
+    )
+    assert resp_inf.status_code == 422
